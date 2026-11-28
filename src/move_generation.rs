@@ -3,14 +3,15 @@ use crate::move_generation::mov::squares::mask;
 use bit_iter::BitIter;
 pub(crate) use board_state::Board;
 use mov::Move;
-use std::ops::{Index, IndexMut};
+use std::mem::MaybeUninit;
+use std::ops::Index;
 
 pub mod board_state;
 pub mod mov;
 pub mod move_lookup;
 
 pub struct Moves {
-    moves: [Move; 218],
+    moves: [MaybeUninit<Move>; 218],
     pub length: usize,
     pub check: bool,
 }
@@ -18,20 +19,21 @@ pub struct Moves {
 impl Moves {
     pub fn empty() -> Self {
         Moves {
-            moves: [Move::null(); 218],
+            moves: [MaybeUninit::uninit(); 218],
             length: 0,
             check: false,
         }
     }
 
     fn push(&mut self, mov: Move) {
-        self.moves[self.length] = mov;
+        self.moves[self.length].write(mov);
         self.length += 1;
     }
 
     pub fn filter_tactical_moves(&self) -> Moves {
         let mut moves = Moves::empty();
-        for mov in &self.moves[..self.length] {
+        for i in 0..self.length {
+            let mov = &self[i];
             // If capture or queen promotion
             if mov.capture() || mov.promotion() {
                 moves.push(*mov);
@@ -46,13 +48,8 @@ impl Index<usize> for Moves {
     type Output = Move;
 
     fn index(&self, index: usize) -> &Self::Output {
-        &self.moves[index]
-    }
-}
-
-impl IndexMut<usize> for Moves {
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        &mut self.moves[index]
+        // Assume callers only index up to self.length, anything past that should never happen
+        unsafe { self.moves[index].assume_init_ref() }
     }
 }
 
@@ -155,8 +152,12 @@ fn legal_moves_internal(board: &Board, filter: bool) -> Moves {
 
     // Calculate pin rays
     // A piece is pinned if it is the only piece on the ray between a sliding attacker and the king
-    let mut cardinal_pin_rays = Vec::with_capacity(4);
-    let mut diagonal_pin_rays = Vec::with_capacity(4);
+    // A king has at most four cardinal and four diagonal rays, and at most one pinned piece
+    // per ray, so fixed-size arrays are enough and avoid two heap allocations per generation.
+    let mut cardinal_pin_rays = [0u64; 4];
+    let mut diagonal_pin_rays = [0u64; 4];
+    let mut cardinal_pin_count = 0;
+    let mut diagonal_pin_count = 0;
 
     let attacking_cardinal_sliders = king_rook_mask & enemy_pieces & (board.rooks | board.queens);
     for i in BitIter::from(attacking_cardinal_sliders) {
@@ -166,7 +167,8 @@ fn legal_moves_internal(board: &Board, filter: bool) -> Moves {
         possible_rook_moves(i as u8, !king_rook_mask | king_mask)
             & king_rook_mask;
         if (attacked_squares & friendly_pieces).count_ones() == 1 {
-            cardinal_pin_rays.push(attacked_squares | (1 << i));
+            cardinal_pin_rays[cardinal_pin_count] = attacked_squares | (1 << i);
+            cardinal_pin_count += 1;
         }
     }
     let attacking_diagonal_sliders =
@@ -176,7 +178,8 @@ fn legal_moves_internal(board: &Board, filter: bool) -> Moves {
         let attacked_squares =
             move_lookup::possible_bishop_moves(i, !king_bishop_mask | king_mask) & king_bishop_mask;
         if (attacked_squares & friendly_pieces).count_ones() == 1 {
-            diagonal_pin_rays.push(attacked_squares | (1 << i));
+            diagonal_pin_rays[diagonal_pin_count] = attacked_squares | (1 << i);
+            diagonal_pin_count += 1;
         }
     }
 
@@ -186,14 +189,14 @@ fn legal_moves_internal(board: &Board, filter: bool) -> Moves {
         let start_mask = 1 << i;
         if board.pawns & start_mask != 0 {
             let mut cardinal_pin_mask = u64::MAX;
-            for ray in &cardinal_pin_rays {
+            for ray in &cardinal_pin_rays[..cardinal_pin_count] {
                 if ray & start_mask != 0 {
                     cardinal_pin_mask = *ray;
                     break;
                 }
             }
             let mut diagonal_pin_mask = u64::MAX;
-            for ray in &diagonal_pin_rays {
+            for ray in &diagonal_pin_rays[..diagonal_pin_count] {
                 if ray & start_mask != 0 {
                     diagonal_pin_mask = *ray;
                     break;
@@ -371,12 +374,12 @@ fn legal_moves_internal(board: &Board, filter: bool) -> Moves {
             }
         } else if board.knights & start_mask != 0 {
             // If pinned by a ray, the knight cannot move
-            for ray in &cardinal_pin_rays {
+            for ray in &cardinal_pin_rays[..cardinal_pin_count] {
                 if ray & start_mask != 0 {
                     continue 'friendly_piece_loop;
                 }
             }
-            for ray in &diagonal_pin_rays {
+            for ray in &diagonal_pin_rays[..diagonal_pin_count] {
                 if ray & start_mask != 0 {
                     continue 'friendly_piece_loop;
                 }
@@ -394,14 +397,14 @@ fn legal_moves_internal(board: &Board, filter: bool) -> Moves {
             }
         } else if board.bishops & start_mask != 0 {
             // If pinned by a horizontal ray, the bishop cannot move
-            for ray in &cardinal_pin_rays {
+            for ray in &cardinal_pin_rays[..cardinal_pin_count] {
                 if ray & start_mask != 0 {
                     continue 'friendly_piece_loop;
                 }
             }
             // If pinned by a diagonal ray, the bishop can only move along the pin ray
             let mut move_mask = u64::MAX;
-            for ray in &diagonal_pin_rays {
+            for ray in &diagonal_pin_rays[..diagonal_pin_count] {
                 if ray & start_mask != 0 {
                     move_mask = *ray;
                     break;
@@ -421,14 +424,14 @@ fn legal_moves_internal(board: &Board, filter: bool) -> Moves {
             }
         } else if board.rooks & start_mask != 0 {
             // If pinned by a diagonal ray, the rook cannot move
-            for ray in &diagonal_pin_rays {
+            for ray in &diagonal_pin_rays[..diagonal_pin_count] {
                 if ray & start_mask != 0 {
                     continue 'friendly_piece_loop;
                 }
             }
             // If pinned by a horizontal ray, the rook can only move along the ray
             let mut move_mask = u64::MAX;
-            for ray in &cardinal_pin_rays {
+            for ray in &cardinal_pin_rays[..cardinal_pin_count] {
                 if ray & start_mask != 0 {
                     move_mask = *ray;
                     break;
@@ -449,7 +452,7 @@ fn legal_moves_internal(board: &Board, filter: bool) -> Moves {
         } else if board.queens & start_mask != 0 {
             // If pinned by a ray, the queen can only move along that ray
             let mut move_mask = u64::MAX;
-            for ray in &diagonal_pin_rays {
+            for ray in &diagonal_pin_rays[..diagonal_pin_count] {
                 if ray & start_mask != 0 {
                     move_mask = *ray;
                     break;
@@ -457,7 +460,7 @@ fn legal_moves_internal(board: &Board, filter: bool) -> Moves {
             }
             // No need to check cardinal_pin_rays if we already have a move_mask from the diagonal pins check
             if move_mask == u64::MAX {
-                for ray in &cardinal_pin_rays {
+                for ray in &cardinal_pin_rays[..cardinal_pin_count] {
                     if ray & start_mask != 0 {
                         move_mask = *ray;
                         break;
@@ -835,7 +838,7 @@ mod tests {
         }
         let mut total_moves = 0;
         for i in 0..moves.length {
-            let mov = &moves.moves[i];
+            let mov = &moves[i];
             let metadata = board.make_move(&mov);
             let table_key = board.zobrist_hash as usize % TABLE_SIZE;
             let (entry_hash, entry_nodes) = transposition_tables[depth - 1][table_key];
