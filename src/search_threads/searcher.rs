@@ -140,16 +140,16 @@ impl Search {
                 board
             );
         }
+        let color = if board.white_to_move() { 1 } else { -1 };
         if legal_moves.length == 1 {
             return SearchResult {
                 depth: 0,
                 best_ply: 0,
-                score: evaluation::evaluate(board),
+                score: evaluation::evaluate(board) * color,
                 best_move: legal_moves[0],
             };
         }
 
-        let color = if board.white_to_move() { 1 } else { -1 };
         let transposition_table_result =
             search_state.transposition_table.get(board.zobrist_hash, 0);
         let mut tt_move = None;
