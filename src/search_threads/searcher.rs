@@ -416,16 +416,6 @@ impl Search {
 
         let alpha_original = alpha;
 
-        let moves = move_generation::legal_moves(board);
-        if moves.length == 0 {
-            return if moves.check {
-                Some((search_ply as i16 - Self::IMMEDIATE_MATE_SCORE, search_ply)) // Checkmate
-            } else {
-                Some((0, search_ply)) // Draw by no legal moves
-            };
-        }
-        let in_check = moves.check;
-
         let excluded_move = self
             .move_stack
             .get(search_ply as usize)
@@ -455,6 +445,16 @@ impl Search {
                 }
             }
         }
+
+        let moves = move_generation::legal_moves(board);
+        if moves.length == 0 {
+            return if moves.check {
+                Some((search_ply as i16 - Self::IMMEDIATE_MATE_SCORE, search_ply)) // Checkmate
+            } else {
+                Some((0, search_ply)) // Draw by no legal moves
+            };
+        }
+        let in_check = moves.check;
 
         let mut static_eval = tt_result.map_or_else(
             || evaluation::evaluate(board) * color,
