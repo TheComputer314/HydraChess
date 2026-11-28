@@ -251,9 +251,6 @@ pub(crate) fn evaluate(board: &Board) -> i16 {
     for square in BitIter::from(board.all_pieces()) {
         let square = square as u8;
         let mask = mask(square);
-        if mask & board.all_pieces() == 0 {
-            continue;
-        }
         let white = mask & board.white != 0;
 
         let color_mult = if white { 1 } else { -1 };
