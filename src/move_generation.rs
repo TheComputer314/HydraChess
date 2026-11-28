@@ -31,12 +31,13 @@ impl Moves {
 
     pub fn filter_tactical_moves(&self) -> Moves {
         let mut moves = Moves::empty();
-        for i in 0..self.length {
+        for mov in &self.moves[..self.length] {
             // If capture or queen promotion
-            if self.moves[i].capture() || self.moves[i].promotion() {
-                moves.push(self.moves[i]);
+            if mov.capture() || mov.promotion() {
+                moves.push(*mov);
             }
         }
+        moves.check = self.check;
         moves
     }
 }
@@ -56,6 +57,14 @@ impl IndexMut<usize> for Moves {
 }
 
 pub fn legal_moves(board: &Board) -> Moves {
+    legal_moves_internal(board, false)
+}
+
+pub fn legal_tactical_moves(board: &Board) -> Moves {
+    legal_moves_internal(board, true)
+}
+
+fn legal_moves_internal(board: &Board, filter: bool) -> Moves {
     let white = board.white_to_move();
     let friendly_pieces = if white { board.white } else { board.black };
     let enemy_pieces = if white { board.black } else { board.white };
@@ -67,13 +76,19 @@ pub fn legal_moves(board: &Board) -> Moves {
     let (king_danger_mask, checkers, checker_index) =
         king_danger_mask(board, white, enemy_pieces, king_mask, blockers);
 
+    // Only filter out quiet moves if not in check
+    let filter = filter && checkers == 0;
     let mut moves = Moves::empty();
 
     // King moves are restricted by the danger mask
     let king_index = king_mask.trailing_zeros() as u8;
     let pseudo_legal_king_moves = move_lookup::possible_king_moves(king_index) & !friendly_pieces;
     let legal_king_moves = pseudo_legal_king_moves & !king_danger_mask;
-    for i in BitIter::from(legal_king_moves) {
+    for i in BitIter::from(if filter {
+        legal_king_moves & enemy_pieces
+    } else {
+        legal_king_moves
+    }) {
         moves.push(Move::regular(
             king_index,
             i as u8,
@@ -116,30 +131,32 @@ pub fn legal_moves(board: &Board) -> Moves {
             block_mask = 0;
         }
     } else {
-        // Only if we're not in check are we allowed to castle
-        let kingside_castle_blocker_mask = if white { 0x60 } else { 0x60 << 56 };
-        if board.kingside_castling_available(white) // If kingside castling available
+        if !filter {
+            // Only if we're not in check are we allowed to castle
+            let kingside_castle_blocker_mask = if white { 0x60 } else { 0x60 << 56 };
+            if board.kingside_castling_available(white) // If kingside castling available
             && board.all_pieces() & kingside_castle_blocker_mask == 0 // And no pieces blocking it
             // And no pieces attacking the squares between the king and the rook
             && king_danger_mask & kingside_castle_blocker_mask == 0
-        {
-            moves.push(Move::kingside_castle(white));
-        }
-        let queenside_castle_blocker_mask = if white { 0xe } else { 0xe << 56 };
-        let queenside_castle_danger_mask = if white { 0xc } else { 0xc << 56 };
-        if board.queenside_castling_available(white) // If queenside castling available
+            {
+                moves.push(Move::kingside_castle(white));
+            }
+            let queenside_castle_blocker_mask = if white { 0xe } else { 0xe << 56 };
+            let queenside_castle_danger_mask = if white { 0xc } else { 0xc << 56 };
+            if board.queenside_castling_available(white) // If queenside castling available
             && board.all_pieces() & queenside_castle_blocker_mask == 0 // And no pieces blocking it
             // And no pieces attacking the squares between the king and the rook
             && king_danger_mask & queenside_castle_danger_mask == 0
-        {
-            moves.push(Move::queenside_castle(white));
+            {
+                moves.push(Move::queenside_castle(white));
+            }
         }
     }
 
     // Calculate pin rays
     // A piece is pinned if it is the only piece on the ray between a sliding attacker and the king
-    let mut cardinal_pin_rays = Vec::new();
-    let mut diagonal_pin_rays = Vec::new();
+    let mut cardinal_pin_rays = Vec::with_capacity(4);
+    let mut diagonal_pin_rays = Vec::with_capacity(4);
 
     let attacking_cardinal_sliders = king_rook_mask & enemy_pieces & (board.rooks | board.queens);
     for i in BitIter::from(attacking_cardinal_sliders) {
@@ -183,8 +200,9 @@ pub fn legal_moves(board: &Board) -> Moves {
                 }
             }
 
-            // We can only push if we're not pinned diagonally
-            if diagonal_pin_mask == u64::MAX {
+            // We can only push if we're not pinned diagonally.
+            let can_promote_by_push = if white { i / 8 == 6 } else { i / 8 == 1 };
+            if diagonal_pin_mask == u64::MAX && (!filter || can_promote_by_push) {
                 let push_square = if white { i + 8 } else { i - 8 };
                 let push_mask = 1 << push_square;
                 if push_mask & !board.all_pieces() != 0 {
@@ -215,12 +233,12 @@ pub fn legal_moves(board: &Board) -> Moves {
                                 piece_type::QUEEN,
                                 false,
                             ));
-                        } else {
+                        } else if !filter {
                             moves.push(Move::regular(i, push_square, false));
                         }
                     }
                     let starting_rank = if white { 1 } else { 6 };
-                    if i / 8 == starting_rank {
+                    if !filter && i / 8 == starting_rank {
                         // Double pawn push
                         let double_push_square = if white { i + 16 } else { i - 16 };
                         let double_push_mask = 1 << double_push_square;
@@ -233,7 +251,7 @@ pub fn legal_moves(board: &Board) -> Moves {
                 }
             }
 
-            // We can only push if we're not pinned cardinally
+            // We can only capture if we're not pinned cardinally
             if cardinal_pin_mask == u64::MAX {
                 let push_square = if white { i + 8 } else { i - 8 };
                 let final_rank = if white { 7 } else { 0 };
@@ -367,7 +385,11 @@ pub fn legal_moves(board: &Board) -> Moves {
             let legal_end_squares = capture_mask | block_mask;
             let knight_moves =
                 move_lookup::possible_knight_moves(i) & legal_end_squares & !friendly_pieces;
-            for j in BitIter::from(knight_moves) {
+            for j in BitIter::from(if filter {
+                knight_moves & enemy_pieces
+            } else {
+                knight_moves
+            }) {
                 moves.push(Move::regular(i, j as u8, enemy_pieces & mask(j as u8) != 0));
             }
         } else if board.bishops & start_mask != 0 {
@@ -390,7 +412,11 @@ pub fn legal_moves(board: &Board) -> Moves {
             let bishop_moves = move_lookup::possible_bishop_moves(i, board.all_pieces())
                 & legal_end_squares
                 & !friendly_pieces;
-            for j in BitIter::from(bishop_moves) {
+            for j in BitIter::from(if filter {
+                bishop_moves & enemy_pieces
+            } else {
+                bishop_moves
+            }) {
                 moves.push(Move::regular(i, j as u8, enemy_pieces & mask(j as u8) != 0));
             }
         } else if board.rooks & start_mask != 0 {
@@ -413,7 +439,11 @@ pub fn legal_moves(board: &Board) -> Moves {
             let rook_moves = move_lookup::possible_rook_moves(i, board.all_pieces())
                 & legal_end_squares
                 & !friendly_pieces;
-            for j in BitIter::from(rook_moves) {
+            for j in BitIter::from(if filter {
+                rook_moves & enemy_pieces
+            } else {
+                rook_moves
+            }) {
                 moves.push(Move::regular(i, j as u8, enemy_pieces & mask(j as u8) != 0));
             }
         } else if board.queens & start_mask != 0 {
@@ -439,7 +469,11 @@ pub fn legal_moves(board: &Board) -> Moves {
             let queen_moves = move_lookup::possible_queen_moves(i, board.all_pieces())
                 & legal_end_squares
                 & !friendly_pieces;
-            for j in BitIter::from(queen_moves) {
+            for j in BitIter::from(if filter {
+                queen_moves & enemy_pieces
+            } else {
+                queen_moves
+            }) {
                 moves.push(Move::regular(i, j as u8, enemy_pieces & mask(j as u8) != 0));
             }
         }

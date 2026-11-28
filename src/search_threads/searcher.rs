@@ -483,7 +483,11 @@ impl Search {
                 board,
                 static_eval,
                 search_state,
-                moves,
+                if in_check {
+                    moves
+                } else {
+                    moves.filter_tactical_moves()
+                },
                 alpha,
                 beta,
                 search_ply + 1,
@@ -590,7 +594,7 @@ impl Search {
                             |tt_result| tt_result.static_score,
                         ),
                     search_state,
-                    move_generation::legal_moves(board),
+                    move_generation::legal_tactical_moves(board),
                     -prob_cut_beta,
                     -prob_cut_beta + 1,
                     search_ply + 1,
@@ -887,7 +891,7 @@ impl Search {
             return if moves.check {
                 Some((search_ply as i16 - Self::IMMEDIATE_MATE_SCORE, search_ply)) // Checkmate
             } else {
-                Some((0, search_ply)) // Draw by no legal moves
+                Some((static_eval, search_ply)) // No more tactical moves to be made
             };
         }
 
@@ -902,16 +906,6 @@ impl Search {
         let mut alpha = alpha.max(static_eval);
         let mut best_value = static_eval;
 
-        // Search all check evasions in check,
-        let moves = if moves.check {
-            moves
-        } else {
-            // Otherwise only search tactical moves
-            moves.filter_tactical_moves()
-        };
-        if moves.length == 0 {
-            return Some((best_value, search_ply));
-        }
         let moves = self.sort_moves(board, &moves, None, [None; 2], 0);
 
         let mut best_search_ply = search_ply;
@@ -934,7 +928,7 @@ impl Search {
                 board,
                 evaluation::evaluate(board) * -color,
                 search_state,
-                move_generation::legal_moves(board),
+                move_generation::legal_tactical_moves(board),
                 -beta,
                 -alpha,
                 search_ply + 1,
