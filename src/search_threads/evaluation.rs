@@ -292,6 +292,31 @@ pub(crate) fn evaluate(board: &Board) -> i16 {
     score + 200 * (white_can_force_mate as i16 - black_can_force_mate as i16)
 }
 
+static PST_TABLES: [[[i16; 64]; 6]; 31] = build_phase_table();
+
+const fn build_phase_table() -> [[[i16; 64]; 6]; 31] {
+    let mut table = [[[0i16; 64]; 6]; 31];
+    let mut phase = 0;
+    while phase < 31 {
+        let pieces_left = phase as u32 + 2;
+        let mut piece_type = 0;
+        while piece_type < 6 {
+            let mut square = 0;
+            while square < 64 {
+                table[phase][piece_type][square] = lerp_value(
+                    OPENING_PIECE_VALUES[piece_type] + OPENING_SQUARE_VALUES[piece_type][square],
+                    ENDGAME_PIECE_VALUES[piece_type] + ENDGAME_SQUARE_VALUES[piece_type][square],
+                    pieces_left,
+                );
+                square += 1;
+            }
+            piece_type += 1;
+        }
+        phase += 1;
+    }
+    table
+}
+
 fn get_value(piece_type: usize, square: usize, white: bool, pieces_left: u32) -> i16 {
     let square = if white {
         square
@@ -299,19 +324,15 @@ fn get_value(piece_type: usize, square: usize, white: bool, pieces_left: u32) ->
         // Flip rank but keep file
         (7 - (square / 8)) * 8 + square % 8
     };
-    lerp_value(
-        OPENING_PIECE_VALUES[piece_type] + OPENING_SQUARE_VALUES[piece_type][square],
-        ENDGAME_PIECE_VALUES[piece_type] + ENDGAME_SQUARE_VALUES[piece_type][square],
-        pieces_left,
-    )
+    PST_TABLES[pieces_left as usize - 2][piece_type][square]
 }
 
-fn lerp_value(opening: i16, endgame: i16, pieces_left: u32) -> i16 {
-    let a = opening;
-    let b = endgame;
+const fn lerp_value(opening: i16, endgame: i16, pieces_left: u32) -> i16 {
+    let a = opening as f64;
+    let b = endgame as f64;
     // Remove kings from count
-    let t = pieces_left as i16 - 2;
-    (a * t + b * (30 - t)) / 30
+    let t = pieces_left as f64 - 2.0;
+    ((a * t + b * (30.0 - t)) / 30.0).round() as i16
 }
 
 const PIECE_VALUES: [i16; 6] = [100, 220, 430, 600, 1000, 20_000];
