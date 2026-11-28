@@ -1,5 +1,4 @@
 use crate::move_generation::mov::Move;
-use crate::move_generation::mov::squares::mask;
 use crate::move_generation::{Board, move_lookup};
 use bit_iter::BitIter;
 use std::cmp::max;
@@ -248,43 +247,37 @@ pub(crate) fn evaluate(board: &Board) -> i16 {
     let mut score = 0;
     let pieces_left = board.white.count_ones() + board.black.count_ones();
 
-    for square in BitIter::from(board.all_pieces()) {
-        let square = square as u8;
-        let mask = mask(square);
-        let white = mask & board.white != 0;
-
+    for white in [true, false] {
         let color_mult = if white { 1 } else { -1 };
-        let piece_type = if mask & board.pawns != 0 {
-            0
-        } else if mask & board.knights != 0 {
-            1
-        } else if mask & board.bishops != 0 {
-            2
-        } else if mask & board.rooks != 0 {
-            3
-        } else if mask & board.queens != 0 {
-            4
-        } else if mask & board.kings != 0 {
-            5
-        } else {
-            continue;
-        };
-        let value = get_value(piece_type, square as usize, white, pieces_left);
-        score += value * color_mult;
+        let own = if white { board.white } else { board.black };
+        let friendly_pawns = board.pawns & own;
+        let enemy_pawns = board.pawns & if white { board.black } else { board.white };
 
-        if piece_type == 0 {
-            let friendly_pawns = board.pawns & if white { board.white } else { board.black };
-            let enemy_pawns = board.pawns & if white { board.black } else { board.white };
+        for square in BitIter::from(friendly_pawns) {
+            let square = square as u8;
+            score += get_value(0, square as usize, white, pieces_left) * color_mult;
+
             // Penalize doubled pawns
             if get_doubled_pawn_mask(square, white) & friendly_pawns != 0 {
                 score -= 20 * color_mult;
             } else {
                 let rank = if white { square / 8 } else { 7 - (square / 8) } as i16;
-                let passed_pawn_mask = get_passed_pawn_mask(square, white);
                 // Reward passed pawns, with the reward going up as the pawn gets further up the board
-                if passed_pawn_mask & enemy_pawns == 0 {
+                if get_passed_pawn_mask(square, white) & enemy_pawns == 0 {
                     score += 5 * rank * color_mult;
                 }
+            }
+        }
+
+        for (piece_type, bitboard) in [
+            (1, board.knights),
+            (2, board.bishops),
+            (3, board.rooks),
+            (4, board.queens),
+            (5, board.kings),
+        ] {
+            for square in BitIter::from(bitboard & own) {
+                score += get_value(piece_type, square, white, pieces_left) * color_mult;
             }
         }
     }
