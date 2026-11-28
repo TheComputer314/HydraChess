@@ -968,19 +968,24 @@ impl Search {
         killer_moves: [Option<Move>; 2],
         search_ply: u8,
     ) -> Vec<Move> {
-        let mut sorted_moves: Vec<(&Move, i16)> = Vec::with_capacity(moves.length);
+        // Pack a signed score and move into a single u32 sort key. XOR-ing the
+        // sign bit makes unsigned ordering match signed score ordering.
+        fn pack(score: i16, mov: &Move) -> u32 {
+            (((score as u16) ^ 0x8000) as u32) << 16 | mov.data as u32
+        }
+        let mut sorted_moves: Vec<u32> = Vec::with_capacity(moves.length);
         for i in 0..moves.length {
             let mov = &moves[i];
             if let Some(tt_move) = tt_move
                 && tt_move.eq(mov)
             {
                 // Moves previously evaluated to be the best in the TT are placed first
-                sorted_moves.push((mov, i16::MAX));
+                sorted_moves.push(pack(i16::MAX, mov));
                 continue;
             }
             if let Some(killer_index) = killer_moves.iter().position(|k| *k == Some(*mov)) {
                 // Order above normal quiets but below captures
-                sorted_moves.push((mov, 7_000 - killer_index as i16));
+                sorted_moves.push(pack(7_000 - killer_index as i16, mov));
                 continue;
             }
 
@@ -1035,10 +1040,15 @@ impl Search {
                 }
                 static_eval + history_score
             };
-            sorted_moves.push((mov, value));
+            sorted_moves.push(pack(value, mov));
         }
-        sorted_moves.sort_unstable_by_key(|mov| Reverse(mov.1));
-        sorted_moves.iter().map(|mov| *mov.0).collect()
+        sorted_moves.sort_unstable_by_key(|packed| Reverse(*packed));
+        sorted_moves
+            .iter()
+            .map(|packed| Move {
+                data: (packed & 0xFFFF) as u16,
+            })
+            .collect()
     }
 
     fn read_history(&self, ply: u8, offset: usize) -> Option<StackEntry> {
