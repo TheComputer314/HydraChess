@@ -75,6 +75,7 @@ impl SearchThreads {
 
         new.spawn_threads(DEFAULT_SEARCH_THREADS);
         signals.ready_signal.store(true, Ordering::Release);
+        signals.main_thread.unpark();
         new
     }
 
