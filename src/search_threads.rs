@@ -40,6 +40,8 @@ struct SharedState {
     transposition_table: TranspositionTable,
     results: Vec<Mutex<SearchResult>>,
     nodes_searched: AtomicU64,
+    // Deepening cap for `go depth`; MAX_DEPTH means unrestricted.
+    max_depth: AtomicU64,
     // Bumped on ucinewgame
     new_game_generation: AtomicU64,
 }
@@ -111,6 +113,7 @@ impl SearchThreads {
             transposition_table: TranspositionTable::new(256),
             results: Self::empty_results(search_threads),
             nodes_searched: AtomicU64::new(0),
+            max_depth: AtomicU64::new(searcher::MAX_DEPTH as u64),
             new_game_generation: AtomicU64::new(0),
         }
     }
@@ -160,6 +163,7 @@ impl SearchThreads {
                             time_left_ms: state.time_left.load(Relaxed),
                             increment: state.increment.load(Relaxed),
                             timer: Instant::now(),
+                            max_depth: state.max_depth.load(Relaxed) as u8,
                         },
                         i,
                     );
@@ -224,6 +228,7 @@ impl SearchThreads {
         white_increment: u64,
         black_time_left_ms: u64,
         black_increment: u64,
+        max_depth: Option<u8>,
     ) {
         let (time_left_ms, increment) =
             if self.shared_state.root_board.lock().unwrap().white_to_move() {
@@ -234,6 +239,10 @@ impl SearchThreads {
         self.shared_state.nodes_searched.store(0, Relaxed);
         self.shared_state.time_left.store(time_left_ms, Relaxed);
         self.shared_state.increment.store(increment, Relaxed);
+        self.shared_state.max_depth.store(
+            max_depth.unwrap_or(searcher::MAX_DEPTH).max(1) as u64,
+            Relaxed,
+        );
         let time = Instant::now();
         self.shared_state.start_barrier.wait();
         self.shared_state.end_barrier.wait();

@@ -88,6 +88,7 @@ pub struct SearchState<'a> {
     pub time_left_ms: u64,
     pub increment: u64,
     pub timer: Instant,
+    pub max_depth: u8,
 }
 
 impl Search {
@@ -106,6 +107,9 @@ impl Search {
     }
 
     fn time_ok_hard(search_state: &SearchState) -> bool {
+        if search_state.max_depth < MAX_DEPTH {
+            return true;
+        }
         let elapsed = search_state.timer.elapsed().as_millis() as u64;
         !search_state.stop_signal.load(Relaxed)
             && elapsed < (search_state.time_left_ms / 20 + search_state.increment / 2)
@@ -173,7 +177,7 @@ impl Search {
 
         // Iterative deepening: Information from previous searches can make the next search faster, so searching the
         // same position over and over with increasing depth is faster than doing a fixed depth search
-        'iterative_deepening: for depth in 0..MAX_DEPTH {
+        'iterative_deepening: for depth in 0..MAX_DEPTH.min(search_state.max_depth) {
             // Sort moves by evaluation from previous search
             if depth > 0 {
                 sorted_moves.sort_by_key(|&(_, eval)| Reverse(eval));
@@ -343,24 +347,28 @@ impl Search {
                 break 'iterative_deepening;
             }
 
-            // If the best move stayed the same, we don't need to spend that much more time on it
-            let mult;
-            if best_move == last_best_move {
-                stability += 1;
-                mult = 1.0;
-            } else {
-                stability = 0;
-                last_best_move = best_move;
-                mult = 1.5;
-            }
-            // So progressively shrink the soft time limit as stability increases
-            const MULTIPLIERS: [f64; 7] = [2.0, 1.5, 1.2, 1.0, 0.8, 0.75, 0.5];
-            let time_mult = MULTIPLIERS[stability.min(6) as usize] * mult;
-            if search_state.timer.elapsed().as_millis() as f64
-                > ((search_state.time_left_ms / 40 + search_state.increment / 3) as f64).min(5000.0)
-                    * time_mult
-            {
-                break 'iterative_deepening;
+            if search_state.max_depth == MAX_DEPTH {
+                // If the best move stayed the same, we don't need to spend that much more
+                // time on it
+                let mult;
+                if best_move == last_best_move {
+                    stability += 1;
+                    mult = 1.0;
+                } else {
+                    stability = 0;
+                    last_best_move = best_move;
+                    mult = 1.5;
+                }
+                // So progressively shrink the soft time limit as stability increases
+                const MULTIPLIERS: [f64; 7] = [2.0, 1.5, 1.2, 1.0, 0.8, 0.75, 0.5];
+                let time_mult = MULTIPLIERS[stability.min(6) as usize] * mult;
+                if search_state.timer.elapsed().as_millis() as f64
+                    > ((search_state.time_left_ms / 40 + search_state.increment / 3) as f64)
+                        .min(5000.0)
+                        * time_mult
+                {
+                    break 'iterative_deepening;
+                }
             }
 
             if !mate_finding && is_mate_score(best_score) {
@@ -982,7 +990,6 @@ impl Search {
                 sorted_moves.push(pack(7_000 - killer_index as i16, mov));
                 continue;
             }
-
             let value = if mov.capture() {
                 // En passant moves don't have the captured piece at the end square, so special case it
                 let capture_type = if mov.flags() == 0b0001 {

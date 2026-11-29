@@ -83,21 +83,32 @@ fn main() {
             }
             "go" => {
                 stop_signal.store(false, Relaxed);
-                let (white_time_left_ms, white_increment, black_time_left_ms, black_increment) =
-                    if parts.len() < 2 || parts[1] == "infinite" {
-                        (u64::MAX, 0, u64::MAX, 0)
-                    } else {
-                        let mut temp_white_time_left_ms = u64::MAX;
-                        let mut temp_white_increment = 0;
-                        let mut temp_black_time_left_ms = u64::MAX;
-                        let mut temp_black_increment = 0;
+                let (
+                    white_time_left_ms,
+                    white_increment,
+                    black_time_left_ms,
+                    black_increment,
+                    max_depth,
+                ) = if parts.len() < 2 || parts[1] == "infinite" {
+                    (u64::MAX, 0, u64::MAX, 0, None)
+                } else {
+                    let mut temp_white_time_left_ms = u64::MAX;
+                    let mut temp_white_increment = 0;
+                    let mut temp_black_time_left_ms = u64::MAX;
+                    let mut temp_black_increment = 0;
+                    let mut temp_max_depth = None;
 
-                        let mut i = 1;
-                        loop {
-                            if i >= parts.len() {
-                                break;
-                            }
-                            if parts[i] == "wtime" {
+                    let mut i = 1;
+                    loop {
+                        if i >= parts.len() {
+                            break;
+                        }
+                        if parts[i] == "depth" {
+                            temp_max_depth = parts[i + 1].parse::<u8>().ok();
+                            i += 2;
+                            continue;
+                        }
+                        if parts[i] == "wtime" {
                                 temp_white_time_left_ms = parts[i + 1].parse().unwrap_or(u64::MAX);
                                 i += 2;
                                 continue;
@@ -122,6 +133,7 @@ fn main() {
                             temp_white_increment,
                             temp_black_time_left_ms,
                             temp_black_increment,
+                            temp_max_depth,
                         )
                     };
 
@@ -131,6 +143,7 @@ fn main() {
                         white_increment,
                         black_time_left_ms,
                         black_increment,
+                        max_depth,
                     })
                     .unwrap();
             }
@@ -175,6 +188,7 @@ enum EngineCommand {
         white_increment: u64,
         black_time_left_ms: u64,
         black_increment: u64,
+        max_depth: Option<u8>,
     },
     SetThreads(usize),
     Debug,
@@ -199,12 +213,14 @@ fn search_loop(cmd_rx: Receiver<EngineCommand>, signals: &Signals) {
                 white_increment,
                 black_time_left_ms,
                 black_increment,
+                max_depth,
             } => {
                 search.go(
                     white_time_left_ms,
                     white_increment,
                     black_time_left_ms,
                     black_increment,
+                    max_depth,
                 );
             }
             EngineCommand::SetThreads(threads) => {
