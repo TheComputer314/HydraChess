@@ -702,7 +702,7 @@ impl Search {
                 continue;
             }
 
-            let quiet = !mov.capture() && !mov.promotion();
+            let quiet = !mov.is_capture() && !mov.is_promotion();
 
             if !mate_finding && !in_check && quiet {
                 if !pv_node && depth <= 8 && quiets_tried >= late_move_limit {
@@ -784,7 +784,7 @@ impl Search {
                 )
             } else {
                 let full_depth = max(0, depth as i8 + extensions) as u8;
-                let reduced = depth > 2 && sorted_moves.len() > 3 && i > 1 && !mov.capture();
+                let reduced = depth > 2 && sorted_moves.len() > 3 && i > 1 && !mov.is_capture();
                 let search_depth = if reduced {
                     let reduction = ((5.5 * i as f32 / sorted_moves.len() as f32).ceil() as i8
                         - pv_node as i8
@@ -861,7 +861,7 @@ impl Search {
                 alpha = value;
                 best_move = mov;
                 if alpha >= beta {
-                    if !mov.capture() && !mov.promotion() {
+                    if !mov.is_capture() && !mov.is_promotion() {
                         // If a quiet move is so good it causes a beta cutoff, then it should be given
                         // priority in move ordering
                         self.move_stack[search_ply as usize].push_killer(mov);
@@ -972,6 +972,17 @@ impl Search {
             }
 
             if !in_check {
+                if mov.is_capture() {
+                    let capture_type = if mov.is_en_passant() {
+                        0
+                    } else {
+                        board.get_piece_at_square(mov.ending_index()).unwrap() as usize
+                    };
+                    // Delta pruning: If even a generous bonus won't raise alpha, skip
+                    if static_eval + evaluation::piece_value(capture_type) + 200 <= alpha {
+                        continue;
+                    }
+                }
                 // Do static exchange evaluation
                 let see = evaluation::static_exchange_evaluation(board, &mov);
                 // If it turns out to be bad, don't search it
@@ -1054,9 +1065,9 @@ impl Search {
                 sorted_moves.push(pack(7_000 - killer_index as i16, mov));
                 continue;
             }
-            let value = if mov.capture() {
+            let value = if mov.is_capture() {
                 // En passant moves don't have the captured piece at the end square, so special case it
-                let capture_type = if mov.flags() == 0b0001 {
+                let capture_type = if mov.is_en_passant() {
                     piece_type::PAWN
                 } else {
                     board.get_piece_at_square(mov.ending_index()).unwrap()

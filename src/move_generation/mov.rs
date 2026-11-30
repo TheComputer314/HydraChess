@@ -132,12 +132,24 @@ impl Move {
         (self.data >> 12) as u8 & 0b111
     }
 
-    pub fn capture(&self) -> bool {
-        self.data >> 15 == 1
+    pub fn is_en_passant(&self) -> bool {
+        self.flags() == 0b001
     }
 
-    pub fn promotion(&self) -> bool {
+    pub fn is_castle(&self) -> bool {
+        self.flags() == 0b010
+    }
+
+    pub fn is_double_pawn_push(&self) -> bool {
+        self.flags() == 0b011
+    }
+
+    pub fn is_promotion(&self) -> bool {
         self.flags() >= 0b100
+    }
+
+    pub fn is_capture(&self) -> bool {
+        self.data >> 15 == 1
     }
 
     pub fn is_null(&self) -> bool {

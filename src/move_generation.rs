@@ -35,7 +35,7 @@ impl Moves {
         for i in 0..self.length {
             let mov = &self[i];
             // If capture or queen promotion
-            if mov.capture() || mov.promotion() {
+            if mov.is_capture() || mov.is_promotion() {
                 moves.push(*mov);
             }
         }

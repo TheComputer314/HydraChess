@@ -330,6 +330,10 @@ const fn lerp_value(opening: i16, endgame: i16, pieces_left: u32) -> i16 {
 
 const PIECE_VALUES: [i16; 6] = [100, 220, 430, 600, 1000, 20_000];
 
+pub fn piece_value(piece_type: usize) -> i16 {
+    PIECE_VALUES[piece_type]
+}
+
 pub fn mvv_lva(attacker: usize, victim: usize) -> i16 {
     PIECE_VALUES[victim] * 10 - PIECE_VALUES[attacker]
 }
@@ -341,7 +345,7 @@ pub fn static_exchange_evaluation(board: &Board, mov: &Move) -> i16 {
     let mut white = !board.white_to_move();
     let mut occupied_squares = board.white | board.black;
 
-    let capture_type = if mov.flags() == 0b0001 {
+    let capture_type = if mov.is_en_passant() {
         0
     } else {
         match board.get_piece_at_square(mov.ending_index()) {
@@ -355,10 +359,10 @@ pub fn static_exchange_evaluation(board: &Board, mov: &Move) -> i16 {
         board.get_piece_at_square(mov.starting_index()).unwrap() as usize;
     if current_attacker_type == 0 {
         current_attacker_type = match mov.flags() {
-            0b0100 => 4,
-            0b0101 => 3,
-            0b0110 => 2,
-            0b0111 => 1,
+            0b0100 => 4, // Queen
+            0b0101 => 3, // Rook
+            0b0110 => 2, // Bishop
+            0b0111 => 1, // Knight
             _ => 0,
         };
     }
@@ -366,7 +370,7 @@ pub fn static_exchange_evaluation(board: &Board, mov: &Move) -> i16 {
     // The moving piece leaves its origin, and an en-passant capture also
     // removes the pawn that is not on the destination square.
     occupied_squares &= !mov.starting_mask();
-    if mov.flags() == 0b0001 {
+    if mov.is_en_passant() {
         let captured_pawn_square = if mov.ending_index() % 8 < mov.starting_index() % 8 {
             mov.starting_index() - 1
         } else {
