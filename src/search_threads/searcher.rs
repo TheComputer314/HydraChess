@@ -896,6 +896,23 @@ impl Search {
 
         self.count_nodes(search_state.nodes_searched);
 
+        let tt_result = search_state
+            .transposition_table
+            .get(board.zobrist_hash, search_ply);
+        if let Some(tt_result) = tt_result {
+            let non_pv = beta - alpha <= 1;
+            let cutoff = match tt_result.node_type {
+                1 => non_pv && tt_result.search_score <= alpha, // upper bound
+                0 => true,                                      // exact
+                -1 => non_pv && tt_result.search_score >= beta, // lower bound
+                _ => false,
+            };
+            if cutoff {
+                return Some((tt_result.search_score, search_ply));
+            }
+        }
+        let tt_move = tt_result.map(|tt| tt.best_move);
+
         if moves.length == 0 {
             return if moves.check {
                 Some((search_ply as i16 - Self::IMMEDIATE_MATE_SCORE, search_ply)) // Checkmate
@@ -915,8 +932,9 @@ impl Search {
         let mut alpha = alpha.max(static_eval);
         let mut best_value = static_eval;
 
-        let moves = self.sort_moves(board, &moves, None, [None; 2], 0);
+        let moves = self.sort_moves(board, &moves, tt_move, [None; 2], 0);
 
+        let mut best_move = Move::null();
         let mut best_search_ply = search_ply;
         for mov in moves {
             if !Self::time_ok_hard(search_state) {
@@ -950,6 +968,7 @@ impl Search {
 
             if eval > best_value {
                 best_value = eval;
+                best_move = mov;
                 best_search_ply = searched_ply;
             }
             if eval > alpha {
@@ -959,6 +978,20 @@ impl Search {
                 }
             }
         }
+
+        // Quiescence never yields an exact score, so store a bound.
+        let node_type = if best_value >= beta { -1 } else { 1 };
+        search_state.transposition_table.insert(
+            board.zobrist_hash,
+            EntryResult {
+                search_score: best_value,
+                static_score: static_eval,
+                depth: 0,
+                node_type,
+                best_move,
+            },
+            search_ply,
+        );
 
         Some((best_value, best_search_ply))
     }
