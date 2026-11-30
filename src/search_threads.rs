@@ -243,6 +243,7 @@ impl SearchThreads {
             max_depth.unwrap_or(searcher::MAX_DEPTH).max(1) as u64,
             Relaxed,
         );
+        self.shared_state.transposition_table.new_search();
         let time = Instant::now();
         self.shared_state.start_barrier.wait();
         self.shared_state.end_barrier.wait();
