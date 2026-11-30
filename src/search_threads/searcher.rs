@@ -464,10 +464,11 @@ impl Search {
         }
         let in_check = moves.check;
 
-        let mut static_eval = tt_result.map_or_else(
+        let raw_static_eval = tt_result.map_or_else(
             || evaluation::evaluate(board) * color,
             |tt_result| tt_result.static_score,
         );
+        let mut static_eval = raw_static_eval;
         if let Some(result) = tt_result
             && !is_mate_score(result.search_score)
             && match result.node_type {
@@ -862,7 +863,7 @@ impl Search {
             };
             search_state.transposition_table.insert(
                 board.zobrist_hash,
-                EntryResult::new(depth, best_value, static_eval, evaluation_type, best_move),
+                EntryResult::new(depth, best_value, raw_static_eval, evaluation_type, best_move),
                 search_ply,
             );
         }
