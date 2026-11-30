@@ -90,7 +90,7 @@ impl TranspositionTable {
     }
 
     pub fn get(&self, zobrist_key: u64, search_plies: u8) -> Option<EntryResult> {
-        let index = zobrist_key as usize % self.size;
+        let index = ((zobrist_key as u128).wrapping_mul(self.size as u128) >> 64) as usize;
         let entry = &self.table[index];
         let key_xor_data = entry.zobrist_key_xor_data.load(Ordering::Acquire);
         let data = entry.data.load(Ordering::Acquire);
@@ -102,7 +102,7 @@ impl TranspositionTable {
     }
 
     pub fn insert(&self, zobrist_key: u64, entry_result: EntryResult, search_plies: u8) {
-        let index = zobrist_key as usize % self.size;
+        let index = ((zobrist_key as u128).wrapping_mul(self.size as u128) >> 64) as usize;
         let entry = &self.table[index];
         let data = Entry::data_from_entry_result(entry_result, search_plies);
 
