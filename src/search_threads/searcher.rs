@@ -42,6 +42,7 @@ pub struct Search {
 #[derive(Copy, Clone)]
 struct StackEntry {
     mov: Move,
+    static_eval: i16,
     piece_type: u8,
     killer: [Option<Move>; 2],
     excluded: Option<Move>,
@@ -74,6 +75,7 @@ impl Default for StackEntry {
     fn default() -> Self {
         Self {
             mov: Move::null(),
+            static_eval: 0,
             piece_type: 12,
             killer: [None; 2],
             excluded: None,
@@ -154,10 +156,9 @@ impl Search {
             };
         }
 
-        let transposition_table_result =
-            search_state.transposition_table.get(board.zobrist_hash, 0);
+        let tt_result = search_state.transposition_table.get(board.zobrist_hash, 0);
         let mut tt_move = None;
-        if let Some(result) = transposition_table_result {
+        if let Some(result) = tt_result {
             tt_move = Some(result.best_move);
         }
         let mut sorted_moves = self.sort_moves(board, &legal_moves, tt_move, [None; 2], 0);
@@ -165,6 +166,9 @@ impl Search {
             sorted_moves[1..].shuffle(&mut rand::rng());
         }
         let mut sorted_moves: Vec<(Move, i16)> = sorted_moves.iter().map(|&m| (m, 0)).collect();
+
+        self.move_stack[0].static_eval =
+            tt_result.map_or_else(|| evaluation::evaluate(board), |r| r.static_score);
 
         let mut best_score = -i16::MAX;
         let mut best_move = sorted_moves[0].0;
@@ -468,6 +472,7 @@ impl Search {
             || evaluation::evaluate(board) * color,
             |tt_result| tt_result.static_score,
         );
+
         let mut static_eval = raw_static_eval;
         if let Some(result) = tt_result
             && !is_mate_score(result.search_score)
@@ -503,6 +508,13 @@ impl Search {
                 color,
             );
         }
+
+        self.move_stack[search_ply as usize + 1].static_eval = raw_static_eval;
+        let improving = if search_ply < 2 {
+            false
+        } else {
+            raw_static_eval > self.move_stack[search_ply as usize - 2].static_eval
+        };
 
         // Reverse futility pruning: If the static eval is *really* good, just skip searching since
         // any possible move is unlikely to fall below beta.
@@ -677,6 +689,9 @@ impl Search {
         let mut best_move = sorted_moves[0];
         let mut best_value = -i16::MAX;
         let mut best_searched_ply = search_ply;
+
+        let mut quiets_tried = 0;
+        let late_move_limit = (3 + (depth as i32) * (depth as i32)) / (2 - improving as i32);
         for i in 0..sorted_moves.len() {
             if !Self::time_ok_hard(search_state) {
                 return None;
@@ -687,18 +702,22 @@ impl Search {
                 continue;
             }
 
-            // Futility pruning: If the static eval is *really* bad, then skip this move
-            if !mate_finding
-                && excluded_move.is_none()
-                && !pv_node
-                && !in_check // Only prune if not currently in check and move won't deliver a check
-                && !move_generation::move_puts_king_in_check(board, &mov)
-                && depth <= 10
-                && i > 0
-                && !mov.capture()
-                && i32::from(static_eval) + 80 * i32::from(depth) <= i32::from(alpha)
-            {
-                continue;
+            let quiet = !mov.capture() && !mov.promotion();
+
+            if !mate_finding && !in_check && quiet {
+                if !pv_node && depth <= 8 && quiets_tried >= late_move_limit {
+                    continue;
+                }
+                // Futility pruning: If the static eval is *really* bad, then skip this move
+                if excluded_move.is_none()
+                    && !pv_node
+                    && !move_generation::move_puts_king_in_check(board, &mov)
+                    && depth <= 10
+                    && i > 0
+                    && i32::from(static_eval) + 80 * i32::from(depth) <= i32::from(alpha)
+                {
+                    continue;
+                }
             }
 
             let mut move_extension = extensions;
@@ -768,7 +787,8 @@ impl Search {
                 let reduced = depth > 2 && sorted_moves.len() > 3 && i > 1 && !mov.capture();
                 let search_depth = if reduced {
                     let reduction = ((5.5 * i as f32 / sorted_moves.len() as f32).ceil() as i8
-                        - pv_node as i8)
+                        - pv_node as i8
+                        + !improving as i8)
                         .max(0);
                     max(0, depth as i8 + extensions - reduction) as u8
                 } else {
@@ -824,6 +844,10 @@ impl Search {
                 return None;
             }
 
+            if quiet {
+                quiets_tried += 1;
+            }
+
             let (value, searched_ply) = search.unwrap();
 
             let value = -value;
@@ -863,7 +887,13 @@ impl Search {
             };
             search_state.transposition_table.insert(
                 board.zobrist_hash,
-                EntryResult::new(depth, best_value, raw_static_eval, evaluation_type, best_move),
+                EntryResult::new(
+                    depth,
+                    best_value,
+                    raw_static_eval,
+                    evaluation_type,
+                    best_move,
+                ),
                 search_ply,
             );
         }
