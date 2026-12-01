@@ -13,6 +13,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 pub(super) const MAX_DEPTH: u8 = 64;
 pub(super) const MAX_PLIES: u8 = 128;
 
+/// Gravity saturation bounds for the history tables.
+const MAX_BUTTERFLY_HISTORY: i32 = 256;
+const MAX_CONTINUATION_HISTORY: i32 = 512;
+const MAX_CAPTURE_HISTORY: i32 = 768;
+
 const CONT_PIECES: usize = 12;
 const CONT_SQUARES: usize = 64;
 const CONTINUATION_HISTORY_SIZE: usize =
@@ -1185,7 +1190,7 @@ impl Search {
     }
 
     fn update_capture_history(&mut self, board: &Board, mov: &Move, bonus: i16) {
-        const MAX_HISTORY: i32 = 768;
+        let max_history = MAX_CAPTURE_HISTORY;
         let victim = if mov.is_en_passant() {
             piece_type::PAWN
         } else {
@@ -1194,9 +1199,9 @@ impl Search {
         let attacker = StackEntry::get_piece_type(mov, board) as usize;
         let entry =
             &mut self.capture_history[attacker][mov.ending_index() as usize][victim as usize];
-        let bonus = (bonus as i32).clamp(-MAX_HISTORY, MAX_HISTORY);
-        *entry += (bonus - *entry as i32 * bonus.abs() / MAX_HISTORY)
-            .clamp(-MAX_HISTORY, MAX_HISTORY) as i16;
+        let bonus = (bonus as i32).clamp(-max_history, max_history);
+        *entry += (bonus - *entry as i32 * bonus.abs() / max_history)
+            .clamp(-max_history, max_history) as i16;
     }
 
     fn read_history(&self, ply: u8, offset: usize) -> Option<StackEntry> {
@@ -1211,17 +1216,19 @@ impl Search {
     }
 
     fn update_history(&mut self, board: &Board, mov: &Move, search_ply: u8, bonus: i16) {
-        const MAX_HISTORY: i32 = 768;
+        let max_butterfly = MAX_BUTTERFLY_HISTORY;
         let bonus = bonus as i32;
-        let clamped_bonus = bonus.clamp(-MAX_HISTORY, MAX_HISTORY);
+        let clamped_butterfly = bonus.clamp(-max_butterfly, max_butterfly);
         let butterfly_score = &mut self.butterfly_history[board.white_to_move() as usize]
             [mov.starting_index() as usize][mov.ending_index() as usize];
-        *butterfly_score += (clamped_bonus
-            - *butterfly_score as i32 * clamped_bonus.abs() / MAX_HISTORY)
-            .clamp(-MAX_HISTORY, MAX_HISTORY) as i16;
+        *butterfly_score += (clamped_butterfly
+            - *butterfly_score as i32 * clamped_butterfly.abs() / max_butterfly)
+            .clamp(-max_butterfly, max_butterfly) as i16;
 
+        let max_continuation = MAX_CONTINUATION_HISTORY;
         let piece_type = StackEntry::get_piece_type(mov, board);
         let end_square = mov.ending_index();
+        let clamped_continuation = bonus.clamp(-max_continuation, max_continuation);
         for offset in 1..=2usize {
             if let Some(history) = self.read_history(search_ply, offset) {
                 let entry = &mut self.continuation_history[continuation_index(
@@ -1231,8 +1238,9 @@ impl Search {
                     piece_type as usize,
                     end_square as usize,
                 )];
-                *entry += (clamped_bonus - *entry as i32 * clamped_bonus.abs() / MAX_HISTORY)
-                    .clamp(-MAX_HISTORY, MAX_HISTORY) as i16;
+                *entry += (clamped_continuation
+                    - *entry as i32 * clamped_continuation.abs() / max_continuation)
+                    .clamp(-max_continuation, max_continuation) as i16;
             }
         }
     }
