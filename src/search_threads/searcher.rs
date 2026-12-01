@@ -36,6 +36,8 @@ pub struct Search {
     pub(crate) nodes_searched: u64,
     butterfly_history: Box<[[[i16; 64]; 64]; 2]>,
     continuation_history: Box<[i16]>,
+    capture_history: Box<[[[i16; 6]; 64]; 12]>,
+    counter_moves: Box<[[Move; 64]; 12]>,
     move_stack: [StackEntry; MAX_PLIES as usize + 1],
 }
 
@@ -99,6 +101,8 @@ impl Search {
             nodes_searched: 0,
             butterfly_history: Box::new([[[0; 64]; 64]; 2]),
             continuation_history: vec![0i16; CONTINUATION_HISTORY_SIZE].into_boxed_slice(),
+            capture_history: Box::new([[[0i16; 6]; 64]; 12]),
+            counter_moves: Box::new([[Move::null(); 64]; 12]),
             move_stack: [StackEntry::default(); MAX_PLIES as usize + 1],
         }
     }
@@ -106,6 +110,8 @@ impl Search {
     pub(super) fn reset_history(&mut self) {
         *self.butterfly_history = [[[0; 64]; 64]; 2];
         self.continuation_history.fill(0);
+        *self.capture_history = [[[0; 6]; 64]; 12];
+        *self.counter_moves = [[Move::null(); 64]; 12];
     }
 
     fn time_ok_hard(search_state: &SearchState) -> bool {
@@ -138,6 +144,13 @@ impl Search {
         for score in self.continuation_history.iter_mut() {
             *score /= 2;
         }
+        for by_to in self.capture_history.iter_mut() {
+            for by_victim in by_to.iter_mut() {
+                for score in by_victim.iter_mut() {
+                    *score /= 2;
+                }
+            }
+        }
 
         let legal_moves = move_generation::legal_moves(board);
         if legal_moves.length == 0 {
@@ -161,7 +174,7 @@ impl Search {
         if let Some(result) = tt_result {
             tt_move = Some(result.best_move);
         }
-        let mut sorted_moves = self.sort_moves(board, &legal_moves, tt_move, [None; 2], 0);
+        let mut sorted_moves = self.sort_moves(board, &legal_moves, tt_move, [None; 2], None, 0);
         if search_id > 0 {
             sorted_moves[1..].shuffle(&mut rand::rng());
         }
@@ -591,6 +604,7 @@ impl Search {
                 &moves.filter_tactical_moves(),
                 tt_move,
                 [None; 2],
+                None,
                 search_ply,
             );
 
@@ -678,11 +692,13 @@ impl Search {
             extensions -= 1;
         }
 
+        let counter_move = self.counter_move(search_ply);
         let sorted_moves = self.sort_moves(
             board,
             &moves,
             tt_move,
             self.move_stack[search_ply as usize].killer,
+            counter_move,
             search_ply,
         );
 
@@ -786,9 +802,15 @@ impl Search {
                 let full_depth = max(0, depth as i8 + extensions) as u8;
                 let reduced = depth > 2 && sorted_moves.len() > 3 && i > 1 && !mov.is_capture();
                 let search_depth = if reduced {
+                    // A killer or the counter move is worth trying at closer to full depth
+                    let late_but_likely = self.move_stack[search_ply as usize]
+                        .killer
+                        .contains(&Some(mov))
+                        || counter_move == Some(mov);
                     let reduction = ((5.5 * i as f32 / sorted_moves.len() as f32).ceil() as i8
                         - pv_node as i8
-                        + !improving as i8)
+                        + !improving as i8
+                        - late_but_likely as i8)
                         .max(0);
                     max(0, depth as i8 + extensions - reduction) as u8
                 } else {
@@ -865,10 +887,27 @@ impl Search {
                         // If a quiet move is so good it causes a beta cutoff, then it should be given
                         // priority in move ordering
                         self.move_stack[search_ply as usize].push_killer(mov);
+                        if let Some(prev) = self.read_history(search_ply, 1)
+                            && (prev.piece_type as usize) < CONT_PIECES
+                        {
+                            self.counter_moves[prev.piece_type as usize]
+                                [prev.mov.ending_index() as usize] = mov;
+                        }
                         self.update_history(board, &mov, search_ply, (depth * depth) as i16);
-                        // Punish moves that were searched before this new best move
+                        // Punish quiet moves that were searched before this new best move
                         for mov in &sorted_moves[0..i] {
-                            self.update_history(board, mov, search_ply, -(depth as i16));
+                            if !mov.is_capture() && !mov.is_promotion() {
+                                self.update_history(board, mov, search_ply, -(depth as i16));
+                            }
+                        }
+                    } else if mov.is_capture() {
+                        // Likewise, captures that are so good it causes a beta cutoff should be given priority
+                        self.update_capture_history(board, &mov, (depth * depth) as i16);
+                    }
+                    // A cutoff by any move means captures tried before it were worse
+                    for earlier in &sorted_moves[0..i] {
+                        if earlier.is_capture() {
+                            self.update_capture_history(board, earlier, -(depth as i16));
                         }
                     }
                     break;
@@ -962,7 +1001,7 @@ impl Search {
         let mut alpha = alpha.max(static_eval);
         let mut best_value = static_eval;
 
-        let moves = self.sort_moves(board, &moves, tt_move, [None; 2], 0);
+        let moves = self.sort_moves(board, &moves, tt_move, [None; 2], None, 0);
 
         let mut best_move = Move::null();
         let mut best_search_ply = search_ply;
@@ -1043,6 +1082,7 @@ impl Search {
         moves: &Moves,
         tt_move: Option<Move>,
         killer_moves: [Option<Move>; 2],
+        counter_move: Option<Move>,
         search_ply: u8,
     ) -> Vec<Move> {
         // Pack a signed score and move into a single u32 sort key. XOR-ing the
@@ -1065,6 +1105,11 @@ impl Search {
                 sorted_moves.push(pack(7_000 - killer_index as i16, mov));
                 continue;
             }
+            if counter_move == Some(*mov) {
+                // The quiet move that refuted the opponent's previous move, just below killers
+                sorted_moves.push(pack(6_998, mov));
+                continue;
+            }
             let value = if mov.is_capture() {
                 // En passant moves don't have the captured piece at the end square, so special case it
                 let capture_type = if mov.is_en_passant() {
@@ -1073,15 +1118,20 @@ impl Search {
                     board.get_piece_at_square(mov.ending_index()).unwrap()
                 };
 
+                let history = self.capture_history[StackEntry::get_piece_type(mov, board) as usize]
+                    [mov.ending_index() as usize][capture_type as usize]
+                    / 16;
+
                 let eval = evaluation::static_exchange_evaluation(board, mov);
                 if eval != 0 {
-                    eval + (15_000 * eval.signum()) // Bad captures are scored below quiet moves
+                    eval + (15_000 * eval.signum()) + history // Bad captures are scored below quiet moves
                 } else {
                     12_000
                         + evaluation::mvv_lva(
                             board.get_piece_at_square(mov.starting_index()).unwrap() as usize,
                             capture_type as usize,
                         )
+                        + history
                 }
             } else {
                 let static_eval = evaluation::delta_eval(
@@ -1092,8 +1142,6 @@ impl Search {
                 );
                 let mut history_score = self.butterfly_history[board.white_to_move() as usize]
                     [mov.starting_index() as usize][mov.ending_index() as usize];
-                // The current piece must be encoded the same way as in update_history
-                // (color*6 + type), otherwise reads never hit the entries writes populate.
                 let curr = StackEntry::get_piece_type(mov, board) as usize;
                 let to = mov.ending_index() as usize;
                 if let Some(h) = self.read_history(search_ply, 1) {
@@ -1125,6 +1173,30 @@ impl Search {
                 data: (packed & 0xFFFF) as u16,
             })
             .collect()
+    }
+
+    fn counter_move(&self, search_ply: u8) -> Option<Move> {
+        let prev = self.read_history(search_ply, 1)?;
+        if prev.piece_type as usize >= CONT_PIECES {
+            return None;
+        }
+        let mov = self.counter_moves[prev.piece_type as usize][prev.mov.ending_index() as usize];
+        (!mov.is_null()).then_some(mov)
+    }
+
+    fn update_capture_history(&mut self, board: &Board, mov: &Move, bonus: i16) {
+        const MAX_HISTORY: i32 = 768;
+        let victim = if mov.is_en_passant() {
+            piece_type::PAWN
+        } else {
+            board.get_piece_at_square(mov.ending_index()).unwrap()
+        };
+        let attacker = StackEntry::get_piece_type(mov, board) as usize;
+        let entry =
+            &mut self.capture_history[attacker][mov.ending_index() as usize][victim as usize];
+        let bonus = (bonus as i32).clamp(-MAX_HISTORY, MAX_HISTORY);
+        *entry += (bonus - *entry as i32 * bonus.abs() / MAX_HISTORY)
+            .clamp(-MAX_HISTORY, MAX_HISTORY) as i16;
     }
 
     fn read_history(&self, ply: u8, offset: usize) -> Option<StackEntry> {
