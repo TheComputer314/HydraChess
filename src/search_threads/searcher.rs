@@ -188,18 +188,20 @@ impl Search {
         self.move_stack[0].static_eval =
             tt_result.map_or_else(|| evaluation::evaluate(board), |r| r.static_score);
 
-        let mut best_score = -i16::MAX;
+        let mut best_score = tt_result.map_or_else(|| -i16::MAX, |r| r.search_score);
         let mut best_move = sorted_moves[0].0;
-        let mut best_depth = 0;
+        let mut best_depth = tt_result.map_or_else(|| 0, |r| r.depth);
         let mut best_ply = 0;
         let mut stability = 0;
-        let mut last_best_move = Move::null();
+        let mut last_best_move = tt_move.unwrap_or(Move::null());
 
-        let mut mate_finding = false;
+        let mut mate_finding = is_mate_score(best_score);
 
         // Iterative deepening: Information from previous searches can make the next search faster, so searching the
         // same position over and over with increasing depth is faster than doing a fixed depth search
-        'iterative_deepening: for depth in 0..MAX_DEPTH.min(search_state.max_depth) {
+        // Skip the first few depths if the position was already searched and cached to TT
+        let start_depth = tt_result.map_or_else(|| 0, |r| r.depth);
+        'iterative_deepening: for depth in start_depth..MAX_DEPTH.min(search_state.max_depth) {
             // Sort moves by evaluation from previous search
             if depth > 0 {
                 sorted_moves.sort_by_key(|&(_, eval)| Reverse(eval));
@@ -365,6 +367,12 @@ impl Search {
 
             // We've reached the maximum depth, any further search is meaningless, so exit all threads early
             if depth + 1 == MAX_DEPTH {
+                search_state.stop_signal.store(true, Ordering::Relaxed);
+                break 'iterative_deepening;
+            }
+            if mate_finding
+                && Search::IMMEDIATE_MATE_SCORE - best_score.abs() < depth as i16
+            {
                 search_state.stop_signal.store(true, Ordering::Relaxed);
                 break 'iterative_deepening;
             }
