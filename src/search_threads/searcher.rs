@@ -125,8 +125,8 @@ impl Search {
         }
         let elapsed = search_state.timer.elapsed().as_millis() as u64;
         !search_state.stop_signal.load(Relaxed)
-            && elapsed < (search_state.time_left_ms / 20 + search_state.increment / 2)
-            && elapsed < 10000
+            && elapsed < (search_state.time_left_ms / 15 + search_state.increment / 2)
+            && elapsed < 15000
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -385,8 +385,7 @@ impl Search {
                 const MULTIPLIERS: [f64; 7] = [2.0, 1.5, 1.2, 1.0, 0.8, 0.75, 0.5];
                 let time_mult = MULTIPLIERS[stability.min(6) as usize] * mult;
                 if search_state.timer.elapsed().as_millis() as f64
-                    > ((search_state.time_left_ms / 40 + search_state.increment / 3) as f64)
-                        .min(5000.0)
+                    > ((search_state.time_left_ms / 30 + search_state.increment / 2) as f64)
                         * time_mult
                 {
                     break 'iterative_deepening;
