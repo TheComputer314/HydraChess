@@ -270,6 +270,7 @@ impl SearchThreads {
             best_result.score,
             time.elapsed().as_secs_f64(),
             self.shared_state.nodes_searched.load(Relaxed),
+            self.shared_state.transposition_table.load().get_filled()
         );
         let mut out = stdout().lock();
         writeln!(out, "bestmove {}", best_result.best_move).unwrap();
@@ -297,31 +298,33 @@ fn is_mate_score(score: i16) -> bool {
     score.abs() >= Search::IMMEDIATE_MATE_SCORE - (searcher::MAX_PLIES as i16)
 }
 
-fn print_info(depth: u8, depth_best_ply: u8, score: i16, time: f64, nodes: u64) {
+fn print_info(depth: u8, depth_best_ply: u8, score: i16, time: f64, nodes: u64, tt_filled: f64) {
     let mut out = stdout().lock();
     if is_mate_score(score) {
         let mate_in_ply = Search::IMMEDIATE_MATE_SCORE - score.abs();
         writeln!(
             out,
-            "info depth {} seldepth {} score mate {} time {} nodes {} nps {}",
+            "info depth {} seldepth {} score mate {} time {} nodes {} nps {} hashfull {}",
             depth + 1,
             depth_best_ply + 1,
             (mate_in_ply / 2 + 1) * score.signum(),
             (time * 1000.0).round() as u64,
             nodes,
-            (nodes as f64 / time).round() as u64
+            (nodes as f64 / time).round() as u64,
+            (tt_filled * 1000.0).round() as u64
         )
         .unwrap();
     } else {
         writeln!(
             out,
-            "info depth {} seldepth {} score cp {} time {} nodes {} nps {}",
+            "info depth {} seldepth {} score cp {} time {} nodes {} nps {} hashfull {}",
             depth + 1,
             depth_best_ply + 1,
             score,
             (time * 1000.0).round() as u64,
             nodes,
-            (nodes as f64 / time).round() as u64
+            (nodes as f64 / time).round() as u64,
+            (tt_filled * 1000.0).round() as u64
         )
         .unwrap();
     }

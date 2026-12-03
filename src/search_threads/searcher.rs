@@ -362,7 +362,14 @@ impl Search {
                 let time = search_state.timer.elapsed().as_secs_f64();
                 let nodes = search_state.nodes_searched.load(Ordering::Relaxed)
                     + (self.nodes_searched & 2047);
-                print_info(depth, best_ply, score, time, nodes);
+                print_info(
+                    depth,
+                    best_ply,
+                    score,
+                    time,
+                    nodes,
+                    search_state.transposition_table.get_filled(),
+                );
             }
 
             // We've reached the maximum depth, any further search is meaningless, so exit all threads early
@@ -370,9 +377,7 @@ impl Search {
                 search_state.stop_signal.store(true, Ordering::Relaxed);
                 break 'iterative_deepening;
             }
-            if mate_finding
-                && Search::IMMEDIATE_MATE_SCORE - best_score.abs() < depth as i16
-            {
+            if mate_finding && Search::IMMEDIATE_MATE_SCORE - best_score.abs() < depth as i16 {
                 search_state.stop_signal.store(true, Ordering::Relaxed);
                 break 'iterative_deepening;
             }

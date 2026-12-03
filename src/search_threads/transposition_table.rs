@@ -138,6 +138,28 @@ impl TranspositionTable {
         }
     }
 
+    pub fn get_filled(&self) -> f64 {
+        // Randomly sample across the table to approximate occupancy
+        const SAMPLE_BUCKETS: usize = 1000;
+        let sampled = self.size.min(SAMPLE_BUCKETS);
+        let stride = (self.size / sampled).max(1);
+        let mut filled = 0usize;
+        let mut counted = 0usize;
+        let mut i = 0;
+        while counted < sampled && i < self.size {
+            for entry in &self.table[i].entries {
+                let data = entry.data.load(Ordering::Relaxed);
+                let key_xor_data = entry.zobrist_key_xor_data.load(Ordering::Relaxed);
+                if data != 0 || key_xor_data != 0 {
+                    filled += 1;
+                }
+            }
+            counted += 1;
+            i += stride;
+        }
+        filled as f64 / (counted * BUCKET_SIZE) as f64
+    }
+
     #[inline(always)]
     fn index(&self, zobrist_key: u64) -> usize {
         ((zobrist_key as u128 * self.size as u128) >> 64) as usize
@@ -271,6 +293,20 @@ mod tests {
     use crate::move_generation::mov::Move;
     use crate::search_threads::searcher::{MAX_PLIES, Search};
     use crate::search_threads::transposition_table::{EntryResult, TranspositionTable};
+
+    #[test]
+    fn hashfull_stays_within_range() {
+        let table = TranspositionTable::new(1);
+        assert_eq!(table.get_filled(), 0.0);
+
+        let entry = EntryResult::new(4, 10, 5, 0, Move::left_en_passant(10));
+        for key in 0..table.size as u64 * 3 {
+            table.insert(key, entry, 0);
+        }
+
+        let filled = table.get_filled();
+        assert!(filled > 0.0 && filled <= 1.0, "hashfull out of range: {filled}");
+    }
 
     #[test]
     fn test_load_unload() {
