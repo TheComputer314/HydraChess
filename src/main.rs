@@ -63,6 +63,12 @@ fn main() {
                     search_threads::DEFAULT_SEARCH_THREADS
                 )
                 .unwrap();
+                writeln!(
+                    out,
+                    "option name Hash type spin default {} min 1 max 65536",
+                    search_threads::DEFAULT_HASH_MB
+                )
+                .unwrap();
                 writeln!(out, "uciok").unwrap();
                 out.flush().unwrap();
             }
@@ -156,6 +162,13 @@ fn main() {
                         stop_signal.store(true, Ordering::Relaxed);
                         cmd_tx.send(EngineCommand::SetThreads(threads)).unwrap();
                     }
+                    "Hash" => {
+                        // parts[3] == "value"
+                        if let Ok(size_mb) = parts[4].parse::<usize>() {
+                            ready_signal.store(false, Ordering::Release);
+                            cmd_tx.send(EngineCommand::SetHash(size_mb)).unwrap();
+                        }
+                    }
                     _ => println!("Unknown option"),
                 }
             }
@@ -191,6 +204,7 @@ enum EngineCommand {
         max_depth: Option<u8>,
     },
     SetThreads(usize),
+    SetHash(usize),
     Debug,
     Quit,
 }
@@ -226,6 +240,11 @@ fn search_loop(cmd_rx: Receiver<EngineCommand>, signals: &Signals) {
             EngineCommand::SetThreads(threads) => {
                 signals.ready_signal.store(false, Ordering::Release);
                 search.set_threads(threads);
+                signals.ready_signal.store(true, Ordering::Release);
+                signals.main_thread.unpark();
+            }
+            EngineCommand::SetHash(size_mb) => {
+                search.set_hash(size_mb);
                 signals.ready_signal.store(true, Ordering::Release);
                 signals.main_thread.unpark();
             }

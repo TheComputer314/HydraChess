@@ -7,6 +7,7 @@ use super::move_generation::Board;
 use crate::move_generation::mov::Move;
 use crate::search_threads::searcher::{Search, SearchState};
 use crate::search_threads::transposition_table::TranspositionTable;
+use arc_swap::ArcSwap;
 use minstant::Instant;
 use std::io::Write;
 use std::io::stdout;
@@ -36,8 +37,9 @@ struct SharedState {
     // by the input thread and can therefore change while a resize is in progress.
     quit: AtomicBool,
     root_board: Mutex<Board>,
-    // Transposition table is lock-free to allow TT improvements in one thread to improve search_threads in another
-    transposition_table: TranspositionTable,
+    // Swappable so the `Hash` UCI option can resize it without restarting the (lock-free)
+    // search workers. Workers hold a snapshot for the duration of a search.
+    transposition_table: ArcSwap<TranspositionTable>,
     results: Vec<Mutex<SearchResult>>,
     nodes_searched: AtomicU64,
     // Deepening cap for `go depth`; MAX_DEPTH means unrestricted.
@@ -60,6 +62,7 @@ pub struct SearchThreads {
 }
 
 pub(crate) const DEFAULT_SEARCH_THREADS: usize = 1;
+pub(crate) const DEFAULT_HASH_MB: usize = 256;
 
 impl SearchThreads {
     pub fn new(signals: &Signals) -> Self {
@@ -101,6 +104,13 @@ impl SearchThreads {
         self.spawn_threads(threads);
     }
 
+    pub fn set_hash(&self, size_mb: usize) {
+        let size_mb = size_mb.clamp(1, 65_536);
+        self.shared_state
+            .transposition_table
+            .store(Arc::new(TranspositionTable::new(size_mb)));
+    }
+
     fn build_state(search_threads: usize) -> SharedState {
         SharedState {
             time_left: AtomicU64::new(0),
@@ -110,7 +120,7 @@ impl SearchThreads {
             end_barrier: Barrier::new(search_threads + 1),
             quit: AtomicBool::new(false),
             root_board: Mutex::new(Board::starting()),
-            transposition_table: TranspositionTable::new(256),
+            transposition_table: ArcSwap::from_pointee(TranspositionTable::new(DEFAULT_HASH_MB)),
             results: Self::empty_results(search_threads),
             nodes_searched: AtomicU64::new(0),
             max_depth: AtomicU64::new(searcher::MAX_DEPTH as u64),
@@ -153,11 +163,10 @@ impl SearchThreads {
                     }
                     sleep(Duration::from_millis((i as u64) * 2));
                     let mut board = state.root_board.lock().unwrap().clone();
-
                     let result = search.search(
                         &mut board,
                         &SearchState {
-                            transposition_table: &state.transposition_table,
+                            transposition_table: state.transposition_table.load().as_ref(),
                             stop_signal: &stop_signal,
                             nodes_searched: &state.nodes_searched,
                             time_left_ms: state.time_left.load(Relaxed),
@@ -184,7 +193,7 @@ impl SearchThreads {
 
     pub fn new_game(&mut self) {
         *self.shared_state.root_board.lock().unwrap() = Board::starting();
-        self.shared_state.transposition_table.clear();
+        self.shared_state.transposition_table.load().clear();
         self.shared_state
             .new_game_generation
             .fetch_add(1, Ordering::Release);
@@ -243,7 +252,7 @@ impl SearchThreads {
             max_depth.unwrap_or(searcher::MAX_DEPTH).max(1) as u64,
             Relaxed,
         );
-        self.shared_state.transposition_table.new_search();
+        self.shared_state.transposition_table.load().new_search();
         let time = Instant::now();
         self.shared_state.start_barrier.wait();
         self.shared_state.end_barrier.wait();
