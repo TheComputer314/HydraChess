@@ -1,6 +1,8 @@
 use super::mov::Move;
 use super::mov::piece_type;
 use super::mov::squares::*;
+use crate::move_generation::move_lookup::SyzygyReader;
+use pyrrhic_rs::{DtzProbeResult, TBError, TableBases, WdlProbeResult};
 use std::fmt;
 use std::fmt::Debug;
 
@@ -491,6 +493,63 @@ impl Board {
 
     fn is_white_square(square: u8) -> bool {
         (square + (square / 8)) % 2 == 1
+    }
+
+    pub fn probe_syzygy_wdl(
+        &self,
+        tablebase_reader: &Option<TableBases<SyzygyReader>>,
+    ) -> Result<WdlProbeResult, TBError> {
+        if tablebase_reader.is_none() {
+            return Err(TBError::ProbeFailed);
+        }
+        let tablebase_reader = tablebase_reader.as_ref().unwrap();
+        if self.get_castling_rights() != 0 {
+            return Err(TBError::ProbeFailed);
+        }
+        if self.all_pieces().count_ones() > tablebase_reader.max_pieces() {
+            return Err(TBError::ProbeFailed);
+        }
+        tablebase_reader.probe_wdl(
+            self.white,
+            self.black,
+            self.kings,
+            self.queens,
+            self.rooks,
+            self.bishops,
+            self.knights,
+            self.pawns,
+            self.en_passant_target().unwrap_or(0) as u32,
+            self.white_to_move(),
+        )
+    }
+
+    pub fn probe_syzygy_root(
+        &self,
+        tablebase_reader: &Option<TableBases<SyzygyReader>>,
+    ) -> Result<DtzProbeResult, TBError> {
+        if tablebase_reader.is_none() {
+            return Err(TBError::ProbeFailed);
+        }
+        let tablebase_reader = tablebase_reader.as_ref().unwrap();
+        if self.get_castling_rights() != 0 {
+            return Err(TBError::ProbeFailed);
+        }
+        if self.all_pieces().count_ones() > tablebase_reader.max_pieces() {
+            return Err(TBError::ProbeFailed);
+        }
+        tablebase_reader.probe_root(
+            self.white,
+            self.black,
+            self.kings,
+            self.queens,
+            self.rooks,
+            self.bishops,
+            self.knights,
+            self.pawns,
+            self.halfmove_clock as u32,
+            self.en_passant_target().unwrap_or(0) as u32,
+            self.white_to_move(),
+        )
     }
 
     /// Parse a UCI Long Algebraic Notation move string, and apply that move to the board.

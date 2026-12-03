@@ -1,5 +1,7 @@
 use core::arch::x86_64::_pext_u64;
 use std::sync::LazyLock;
+use pyrrhic_rs::{Color, EngineAdapter};
+use pyrrhic_rs::Color::White;
 
 fn get_mask_subsets(blocker: u64) -> Vec<u64> {
     let mut subsets = Vec::new();
@@ -261,6 +263,52 @@ const KING_MOVES: [u64; 64] = {
 };
 pub const fn possible_king_moves(square: u8) -> u64 {
     KING_MOVES[square as usize]
+}
+
+#[derive(Clone)]
+pub(crate) struct SyzygyReader;
+impl EngineAdapter for SyzygyReader {
+    fn pawn_attacks(color: Color, square: u64) -> u64 {
+        let forward = if color == White {
+            if square >= 56 {
+                return 0;
+            }
+            square + 8
+        } else {
+            if square < 8 {
+                return 0;
+            }
+            square - 8
+        };
+        let mut mask = 0;
+        if forward % 8 != 0 {
+            mask |= 1u64 << (forward - 1);
+        }
+        if forward % 8 != 7 {
+            mask |= 1u64 << (forward + 1);
+        }
+        mask
+    }
+
+    fn knight_attacks(square: u64) -> u64 {
+        possible_knight_moves(square as u8)
+    }
+
+    fn bishop_attacks(square: u64, occupied: u64) -> u64 {
+        possible_bishop_moves(square as u8, occupied)
+    }
+
+    fn rook_attacks(square: u64, occupied: u64) -> u64 {
+        possible_rook_moves(square as u8, occupied)
+    }
+
+    fn queen_attacks(square: u64, occupied: u64) -> u64 {
+        possible_queen_moves(square as u8, occupied)
+    }
+
+    fn king_attacks(square: u64) -> u64 {
+        possible_king_moves(square as u8)
+    }
 }
 
 #[cfg(test)]

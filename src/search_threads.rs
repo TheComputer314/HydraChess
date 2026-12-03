@@ -5,10 +5,15 @@ mod transposition_table;
 use super::move_generation;
 use super::move_generation::Board;
 use crate::move_generation::mov::Move;
+use crate::move_generation::move_lookup::SyzygyReader;
 use crate::search_threads::searcher::{Search, SearchState};
 use crate::search_threads::transposition_table::TranspositionTable;
 use arc_swap::ArcSwap;
 use minstant::Instant;
+use pyrrhic_rs::DtzProbeValue::DtzResult;
+use pyrrhic_rs::Piece::Pawn;
+use pyrrhic_rs::TableBases;
+use pyrrhic_rs::tablebases::WdlProbeResult::*;
 use std::io::Write;
 use std::io::stdout;
 use std::sync::Mutex;
@@ -37,9 +42,8 @@ struct SharedState {
     // by the input thread and can therefore change while a resize is in progress.
     quit: AtomicBool,
     root_board: Mutex<Board>,
-    // Swappable so the `Hash` UCI option can resize it without restarting the (lock-free)
-    // search workers. Workers hold a snapshot for the duration of a search.
     transposition_table: ArcSwap<TranspositionTable>,
+    tablebase_reader: ArcSwap<Option<TableBases<SyzygyReader>>>,
     results: Vec<Mutex<SearchResult>>,
     nodes_searched: AtomicU64,
     // Deepening cap for `go depth`; MAX_DEPTH means unrestricted.
@@ -111,6 +115,13 @@ impl SearchThreads {
             .store(Arc::new(TranspositionTable::new(size_mb)));
     }
 
+    pub fn set_tablebase_path(&self, path: &String) {
+        let tablebase_reader = TableBases::<SyzygyReader>::new(path);
+        self.shared_state
+            .tablebase_reader
+            .store(Arc::new(tablebase_reader.ok()));
+    }
+
     fn build_state(search_threads: usize) -> SharedState {
         SharedState {
             time_left: AtomicU64::new(0),
@@ -121,6 +132,7 @@ impl SearchThreads {
             quit: AtomicBool::new(false),
             root_board: Mutex::new(Board::starting()),
             transposition_table: ArcSwap::from_pointee(TranspositionTable::new(DEFAULT_HASH_MB)),
+            tablebase_reader: ArcSwap::from_pointee(None),
             results: Self::empty_results(search_threads),
             nodes_searched: AtomicU64::new(0),
             max_depth: AtomicU64::new(searcher::MAX_DEPTH as u64),
@@ -167,6 +179,7 @@ impl SearchThreads {
                         &mut board,
                         &SearchState {
                             transposition_table: state.transposition_table.load().as_ref(),
+                            tablebase_reader: state.tablebase_reader.load().as_ref(),
                             stop_signal: &stop_signal,
                             nodes_searched: &state.nodes_searched,
                             time_left_ms: state.time_left.load(Relaxed),
@@ -239,47 +252,104 @@ impl SearchThreads {
         black_increment: u64,
         max_depth: Option<u8>,
     ) {
-        let (time_left_ms, increment) =
-            if self.shared_state.root_board.lock().unwrap().white_to_move() {
-                (white_time_left_ms, white_increment)
-            } else {
-                (black_time_left_ms, black_increment)
-            };
-        self.shared_state.nodes_searched.store(0, Relaxed);
-        self.shared_state.time_left.store(time_left_ms, Relaxed);
-        self.shared_state.increment.store(increment, Relaxed);
-        self.shared_state.max_depth.store(
-            max_depth.unwrap_or(searcher::MAX_DEPTH).max(1) as u64,
-            Relaxed,
-        );
-        self.shared_state.transposition_table.load().new_search();
         let time = Instant::now();
-        self.shared_state.start_barrier.wait();
-        self.shared_state.end_barrier.wait();
-
-        let best_result = self
+        let best_move;
+        if let Ok(tb_result) = self
             .shared_state
-            .results
-            .iter()
-            .map(|m| m.lock().unwrap())
-            .max_by_key(|r| (r.depth, r.score))
-            .unwrap();
-        print_info(
-            best_result.depth,
-            best_result.best_ply,
-            best_result.score,
-            time.elapsed().as_secs_f64(),
-            self.shared_state.nodes_searched.load(Relaxed),
-            self.shared_state.transposition_table.load().get_filled()
-        );
+            .root_board
+            .lock()
+            .unwrap()
+            .probe_syzygy_root(self.shared_state.tablebase_reader.load().as_ref())
+            && let DtzResult(probe_result) = tb_result.root
+        {
+            let score = match probe_result.wdl {
+                Win | CursedWin => Search::IMMEDIATE_EGTB_SCORE,
+                Loss | BlessedLoss => -Search::IMMEDIATE_EGTB_SCORE,
+                Draw => 0,
+            };
+            best_move = if probe_result.ep {
+                let start_square = probe_result.from_square;
+                let end_square = probe_result.to_square;
+                if end_square % 8 < start_square % 8 {
+                    Move::left_en_passant(start_square)
+                } else {
+                    Move::right_en_passant(start_square)
+                }
+            } else if probe_result.promotion != Pawn {
+                Move::pawn_promotion(
+                    probe_result.from_square,
+                    probe_result.to_square,
+                    probe_result.promotion as u8,
+                    self.shared_state
+                        .root_board
+                        .lock()
+                        .unwrap()
+                        .get_piece_at_square(probe_result.to_square)
+                        .is_some(),
+                )
+            } else {
+                Move::regular(
+                    probe_result.from_square,
+                    probe_result.to_square,
+                    self.shared_state
+                        .root_board
+                        .lock()
+                        .unwrap()
+                        .get_piece_at_square(probe_result.to_square)
+                        .is_some(),
+                )
+            };
+            print_info(
+                probe_result.dtz as u8 - 1,
+                probe_result.dtz as u8 - 1,
+                score,
+                time.elapsed().as_secs_f64(),
+                0,
+                self.shared_state.transposition_table.load().get_filled(),
+            );
+        } else {
+            let (time_left_ms, increment) =
+                if self.shared_state.root_board.lock().unwrap().white_to_move() {
+                    (white_time_left_ms, white_increment)
+                } else {
+                    (black_time_left_ms, black_increment)
+                };
+            self.shared_state.nodes_searched.store(0, Relaxed);
+            self.shared_state.time_left.store(time_left_ms, Relaxed);
+            self.shared_state.increment.store(increment, Relaxed);
+            self.shared_state.max_depth.store(
+                max_depth.unwrap_or(searcher::MAX_DEPTH).max(1) as u64,
+                Relaxed,
+            );
+            self.shared_state.transposition_table.load().new_search();
+            self.shared_state.start_barrier.wait();
+            self.shared_state.end_barrier.wait();
+
+            let best_result = self
+                .shared_state
+                .results
+                .iter()
+                .map(|m| m.lock().unwrap())
+                .max_by_key(|r| (r.depth, r.score))
+                .unwrap();
+            print_info(
+                best_result.depth,
+                best_result.best_ply,
+                best_result.score,
+                time.elapsed().as_secs_f64(),
+                self.shared_state.nodes_searched.load(Relaxed),
+                self.shared_state.transposition_table.load().get_filled(),
+            );
+            best_move = best_result.best_move;
+        }
         let mut out = stdout().lock();
-        writeln!(out, "bestmove {}", best_result.best_move).unwrap();
+        writeln!(out, "bestmove {}", best_move).unwrap();
         out.flush().unwrap();
         self.shared_state
             .root_board
             .lock()
             .unwrap()
-            .make_move(&best_result.best_move);
+            .make_move(&best_move);
     }
 }
 
@@ -296,6 +366,15 @@ impl Drop for SearchThreads {
 
 fn is_mate_score(score: i16) -> bool {
     score.abs() >= Search::IMMEDIATE_MATE_SCORE - (searcher::MAX_PLIES as i16)
+}
+
+fn is_egtb_score(score: i16) -> bool {
+    !is_mate_score(score)
+        && score.abs() >= Search::IMMEDIATE_EGTB_SCORE - (searcher::MAX_PLIES as i16)
+}
+
+fn is_decisive(score: i16) -> bool {
+    is_mate_score(score) || is_egtb_score(score)
 }
 
 fn print_info(depth: u8, depth_best_ply: u8, score: i16, time: f64, nodes: u64, tt_filled: f64) {

@@ -69,6 +69,7 @@ fn main() {
                     search_threads::DEFAULT_HASH_MB
                 )
                 .unwrap();
+                writeln!(out, "option name SyzygyPath type string default <empty>").unwrap();
                 writeln!(out, "uciok").unwrap();
                 out.flush().unwrap();
             }
@@ -115,33 +116,33 @@ fn main() {
                             continue;
                         }
                         if parts[i] == "wtime" {
-                                temp_white_time_left_ms = parts[i + 1].parse().unwrap_or(u64::MAX);
-                                i += 2;
-                                continue;
-                            } else if parts[i] == "winc" {
-                                temp_white_increment = parts[i + 1].parse().unwrap_or(0);
-                                i += 2;
-                                continue;
-                            } else if parts[i] == "btime" {
-                                temp_black_time_left_ms = parts[i + 1].parse().unwrap_or(u64::MAX);
-                                i += 2;
-                                continue;
-                            } else if parts[i] == "binc" {
-                                temp_black_increment = parts[i + 1].parse().unwrap_or(0);
-                                i += 2;
-                                continue;
-                            } else {
-                                i += 1;
-                            }
+                            temp_white_time_left_ms = parts[i + 1].parse().unwrap_or(u64::MAX);
+                            i += 2;
+                            continue;
+                        } else if parts[i] == "winc" {
+                            temp_white_increment = parts[i + 1].parse().unwrap_or(0);
+                            i += 2;
+                            continue;
+                        } else if parts[i] == "btime" {
+                            temp_black_time_left_ms = parts[i + 1].parse().unwrap_or(u64::MAX);
+                            i += 2;
+                            continue;
+                        } else if parts[i] == "binc" {
+                            temp_black_increment = parts[i + 1].parse().unwrap_or(0);
+                            i += 2;
+                            continue;
+                        } else {
+                            i += 1;
                         }
-                        (
-                            temp_white_time_left_ms,
-                            temp_white_increment,
-                            temp_black_time_left_ms,
-                            temp_black_increment,
-                            temp_max_depth,
-                        )
-                    };
+                    }
+                    (
+                        temp_white_time_left_ms,
+                        temp_white_increment,
+                        temp_black_time_left_ms,
+                        temp_black_increment,
+                        temp_max_depth,
+                    )
+                };
 
                 cmd_tx
                     .send(EngineCommand::Go {
@@ -164,10 +165,15 @@ fn main() {
                     }
                     "Hash" => {
                         // parts[3] == "value"
-                        if let Ok(size_mb) = parts[4].parse::<usize>() {
-                            ready_signal.store(false, Ordering::Release);
-                            cmd_tx.send(EngineCommand::SetHash(size_mb)).unwrap();
-                        }
+                        let size_mb = parts[4].parse::<usize>().unwrap();
+                        ready_signal.store(false, Ordering::Release);
+                        cmd_tx.send(EngineCommand::SetHash(size_mb)).unwrap();
+                    }
+                    "SyzygyPath" => {
+                        // parts[3] == "value"
+                        let path = parts[4].to_string();
+                        ready_signal.store(false, Ordering::Release);
+                        cmd_tx.send(EngineCommand::SetTablebasePath(path)).unwrap();
                     }
                     _ => println!("Unknown option"),
                 }
@@ -205,6 +211,7 @@ enum EngineCommand {
     },
     SetThreads(usize),
     SetHash(usize),
+    SetTablebasePath(String),
     Debug,
     Quit,
 }
@@ -245,6 +252,12 @@ fn search_loop(cmd_rx: Receiver<EngineCommand>, signals: &Signals) {
             }
             EngineCommand::SetHash(size_mb) => {
                 search.set_hash(size_mb);
+                signals.ready_signal.store(true, Ordering::Release);
+                signals.main_thread.unpark();
+            }
+            EngineCommand::SetTablebasePath(path) => {
+                search.set_tablebase_path(&path);
+                println!("Tablebase path set to: {}", path);
                 signals.ready_signal.store(true, Ordering::Release);
                 signals.main_thread.unpark();
             }

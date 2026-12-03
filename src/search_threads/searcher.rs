@@ -1,9 +1,12 @@
 use crate::move_generation;
 use crate::move_generation::mov::{Move, piece_type};
+use crate::move_generation::move_lookup::SyzygyReader;
 use crate::move_generation::{Board, Moves};
 use crate::search_threads::transposition_table::{EntryResult, TranspositionTable};
-use crate::search_threads::{SearchResult, evaluation, is_mate_score, print_info};
+use crate::search_threads::{SearchResult, evaluation, is_decisive, is_mate_score, print_info};
 use minstant::Instant;
+use pyrrhic_rs::TableBases;
+use pyrrhic_rs::tablebases::WdlProbeResult::*;
 use rand::seq::SliceRandom;
 use std::cmp::{Reverse, max};
 use std::io::{Write, stdout};
@@ -92,6 +95,7 @@ impl Default for StackEntry {
 
 pub struct SearchState<'a> {
     pub transposition_table: &'a TranspositionTable,
+    pub tablebase_reader: &'a Option<TableBases<SyzygyReader>>,
     pub stop_signal: &'a AtomicBool,
     pub nodes_searched: &'a AtomicU64,
     pub time_left_ms: u64,
@@ -405,7 +409,7 @@ impl Search {
                 }
             }
 
-            if !mate_finding && is_mate_score(best_score) {
+            if !mate_finding && is_decisive(best_score) {
                 mate_finding = true;
             }
         }
@@ -423,6 +427,7 @@ impl Search {
     }
 
     pub(super) const IMMEDIATE_MATE_SCORE: i16 = i16::MAX - MAX_PLIES as i16;
+    pub(super) const IMMEDIATE_EGTB_SCORE: i16 = 20_000;
 
     #[allow(clippy::too_many_arguments)]
     fn negamax(
@@ -486,6 +491,29 @@ impl Search {
                     _ => {}
                 }
             }
+        }
+
+        let tablebase_probe = board.probe_syzygy_wdl(search_state.tablebase_reader);
+        if let Ok(tablebase_probe) = tablebase_probe {
+            let score = match tablebase_probe {
+                Win | CursedWin => Self::IMMEDIATE_EGTB_SCORE - (search_ply as i16),
+                Loss | BlessedLoss => (search_ply as i16) - Self::IMMEDIATE_EGTB_SCORE,
+                Draw => 0,
+            };
+            search_state.transposition_table.insert(
+                board.zobrist_hash,
+                EntryResult {
+                    search_score: score,
+                    static_score: tt_result.map_or_else(
+                        || evaluation::evaluate(board) * color,
+                        |tt_result| tt_result.static_score,
+                    ),
+                    depth: u8::MAX,
+                    node_type: 0,
+                    best_move: Move::null(),
+                },
+                search_ply,
+            );
         }
 
         let moves = move_generation::legal_moves(board);
@@ -986,7 +1014,7 @@ impl Search {
             .transposition_table
             .get(board.zobrist_hash, search_ply);
         if let Some(tt_result) = tt_result {
-            let non_pv = beta - alpha <= 1;
+            let non_pv = i32::from(beta) - i32::from(alpha) <= 1;
             let cutoff = match tt_result.node_type {
                 1 => non_pv && tt_result.search_score <= alpha, // upper bound
                 0 => true,                                      // exact
