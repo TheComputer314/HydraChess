@@ -345,6 +345,18 @@ impl SearchThreads {
         let mut out = stdout().lock();
         writeln!(out, "bestmove {}", best_move).unwrap();
         out.flush().unwrap();
+        if self
+            .shared_state
+            .root_board
+            .lock()
+            .unwrap()
+            .move_is_irreversible(&best_move)
+        {
+            // Double increment age if the move is irreversible to more easily evict TT entries from
+            // before the move is made.
+            // TODO: There might be a better way to do this
+            self.shared_state.transposition_table.load().new_search();
+        }
         self.shared_state
             .root_board
             .lock()

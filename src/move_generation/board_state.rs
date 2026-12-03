@@ -672,6 +672,20 @@ impl Board {
         self.make_move(&mov);
     }
 
+    pub fn move_is_irreversible(&self, mov: &Move) -> bool {
+        if self.get_piece_at_square(mov.starting_index()) == Some(piece_type::PAWN) {
+            return true;
+        }
+        if mov.is_capture() {
+            return true;
+        }
+        if mov.is_castle() {
+            return true;
+        }
+
+        false
+    }
+
     /// Makes a move on the board state, assuming that the move is legal.
     ///
     /// Returns a tuple of:
