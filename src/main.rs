@@ -1,4 +1,5 @@
 mod move_generation;
+mod nnue;
 mod search_threads;
 
 use crate::search_threads::{SearchThreads, Signals};

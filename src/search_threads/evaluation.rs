@@ -1,5 +1,3 @@
-mod nnue;
-
 use crate::move_generation::mov::Move;
 use crate::move_generation::{Board, move_lookup};
 use std::cmp::max;

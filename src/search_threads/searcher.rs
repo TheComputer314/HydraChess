@@ -1,9 +1,9 @@
-use crate::move_generation;
 use crate::move_generation::mov::{Move, piece_type};
 use crate::move_generation::move_lookup::SyzygyReader;
 use crate::move_generation::{Board, Moves};
 use crate::search_threads::transposition_table::{EntryResult, TranspositionTable};
 use crate::search_threads::{SearchResult, evaluation, is_decisive, is_mate_score, print_info};
+use crate::{move_generation, nnue};
 use minstant::Instant;
 use pyrrhic_rs::TableBases;
 use pyrrhic_rs::tablebases::WdlProbeResult::*;
@@ -173,7 +173,7 @@ impl Search {
             return SearchResult {
                 depth: 0,
                 best_ply: 0,
-                score: evaluation::evaluate(board) * color,
+                score: nnue::evaluate(board) * color,
                 best_move: legal_moves[0],
             };
         }
@@ -190,7 +190,7 @@ impl Search {
         let mut sorted_moves: Vec<(Move, i16)> = sorted_moves.iter().map(|&m| (m, 0)).collect();
 
         self.move_stack[0].static_eval =
-            tt_result.map_or_else(|| evaluation::evaluate(board), |r| r.static_score);
+            tt_result.map_or_else(|| nnue::evaluate(board), |r| r.static_score);
 
         let mut best_score = tt_result.map_or_else(|| -i16::MAX, |r| r.search_score);
         let mut best_move = sorted_moves[0].0;
@@ -505,7 +505,7 @@ impl Search {
                 EntryResult {
                     search_score: score,
                     static_score: tt_result.map_or_else(
-                        || evaluation::evaluate(board) * color,
+                        || nnue::evaluate(board) * color,
                         |tt_result| tt_result.static_score,
                     ),
                     depth: u8::MAX,
@@ -527,7 +527,7 @@ impl Search {
         let in_check = moves.check;
 
         let raw_static_eval = tt_result.map_or_else(
-            || evaluation::evaluate(board) * color,
+            || nnue::evaluate(board) * color,
             |tt_result| tt_result.static_score,
         );
 
@@ -670,7 +670,7 @@ impl Search {
                         .transposition_table
                         .get(board.zobrist_hash, search_ply + 1)
                         .map_or_else(
-                            || evaluation::evaluate(board) * color,
+                            || nnue::evaluate(board) * color,
                             |tt_result| tt_result.static_score,
                         ),
                     search_state,
@@ -1078,7 +1078,7 @@ impl Search {
             let metadata = board.make_move(&mov);
             let result = self.quiescence(
                 board,
-                evaluation::evaluate(board) * -color,
+                nnue::evaluate(board) * -color,
                 search_state,
                 move_generation::legal_tactical_moves(board),
                 -beta,
@@ -1179,7 +1179,7 @@ impl Search {
                         + history
                 }
             } else {
-                let static_eval = evaluation::delta_eval(
+                let static_eval = nnue::delta_eval(
                     mov,
                     board.get_piece_at_square(mov.starting_index()).unwrap(),
                     board.white_to_move(),

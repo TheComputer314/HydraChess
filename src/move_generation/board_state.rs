@@ -1,7 +1,8 @@
 use super::mov::Move;
-use super::mov::piece_type;
+use super::mov::piece_type::*;
 use super::mov::squares::*;
 use crate::move_generation::move_lookup::SyzygyReader;
+use crate::nnue::{self, Accumulator};
 use pyrrhic_rs::{DtzProbeResult, TBError, TableBases, WdlProbeResult};
 use std::fmt;
 use std::fmt::Debug;
@@ -36,6 +37,7 @@ pub struct Board {
     pub zobrist_hash: u64,
     zobrist_numbers: ZobristNumbers,
     repetition_table: Vec<u64>,
+    pub nnue: Accumulator,
 }
 
 #[derive(Debug, Clone)]
@@ -114,29 +116,29 @@ impl fmt::Display for Board {
                         write!(f, "{}", empty)?;
                         empty = 0;
                     }
-                    if self.get_bitboard(true, piece_type::PAWN) & square_mask != 0 {
+                    if self.get_bitboard(true, PAWN) & square_mask != 0 {
                         write!(f, "P")?;
-                    } else if self.get_bitboard(true, piece_type::KNIGHT) & square_mask != 0 {
+                    } else if self.get_bitboard(true, KNIGHT) & square_mask != 0 {
                         write!(f, "N")?;
-                    } else if self.get_bitboard(true, piece_type::BISHOP) & square_mask != 0 {
+                    } else if self.get_bitboard(true, BISHOP) & square_mask != 0 {
                         write!(f, "B")?;
-                    } else if self.get_bitboard(true, piece_type::ROOK) & square_mask != 0 {
+                    } else if self.get_bitboard(true, ROOK) & square_mask != 0 {
                         write!(f, "R")?;
-                    } else if self.get_bitboard(true, piece_type::QUEEN) & square_mask != 0 {
+                    } else if self.get_bitboard(true, QUEEN) & square_mask != 0 {
                         write!(f, "Q")?;
-                    } else if self.get_bitboard(true, piece_type::KING) & square_mask != 0 {
+                    } else if self.get_bitboard(true, KING) & square_mask != 0 {
                         write!(f, "K")?;
-                    } else if self.get_bitboard(false, piece_type::PAWN) & square_mask != 0 {
+                    } else if self.get_bitboard(false, PAWN) & square_mask != 0 {
                         write!(f, "p")?;
-                    } else if self.get_bitboard(false, piece_type::KNIGHT) & square_mask != 0 {
+                    } else if self.get_bitboard(false, KNIGHT) & square_mask != 0 {
                         write!(f, "n")?;
-                    } else if self.get_bitboard(false, piece_type::BISHOP) & square_mask != 0 {
+                    } else if self.get_bitboard(false, BISHOP) & square_mask != 0 {
                         write!(f, "b")?;
-                    } else if self.get_bitboard(false, piece_type::ROOK) & square_mask != 0 {
+                    } else if self.get_bitboard(false, ROOK) & square_mask != 0 {
                         write!(f, "r")?;
-                    } else if self.get_bitboard(false, piece_type::QUEEN) & square_mask != 0 {
+                    } else if self.get_bitboard(false, QUEEN) & square_mask != 0 {
                         write!(f, "q")?;
-                    } else if self.get_bitboard(false, piece_type::KING) & square_mask != 0 {
+                    } else if self.get_bitboard(false, KING) & square_mask != 0 {
                         write!(f, "k")?;
                     }
                 }
@@ -194,6 +196,8 @@ impl fmt::Display for Board {
         Ok(())
     }
 }
+
+type MoveMetadata = (Accumulator, u8, u16, u64, Option<u8>);
 
 impl Board {
     pub fn starting() -> Self {
@@ -302,7 +306,7 @@ impl Board {
         }
 
         let [white, black, pawns, knights, bishops, rooks, queens, kings] = bitboards;
-        Board {
+        let mut board = Board {
             white,
             black,
             pawns,
@@ -316,18 +320,24 @@ impl Board {
             zobrist_hash,
             zobrist_numbers,
             repetition_table: Vec::new(),
+            nnue: Accumulator::ZERO,
+        };
+        // If a network is loaded, build the accumulator for this position once.
+        if let Some(net) = nnue::network() {
+            board.nnue = net.build(&board);
         }
+        board
     }
 
     pub fn get_bitboard(&self, white: bool, piece_type: u8) -> u64 {
         (if white { self.white } else { self.black })
             & match piece_type {
-                piece_type::PAWN => self.pawns,
-                piece_type::KNIGHT => self.knights,
-                piece_type::BISHOP => self.bishops,
-                piece_type::ROOK => self.rooks,
-                piece_type::QUEEN => self.queens,
-                piece_type::KING => self.kings,
+                PAWN => self.pawns,
+                KNIGHT => self.knights,
+                BISHOP => self.bishops,
+                ROOK => self.rooks,
+                QUEEN => self.queens,
+                KING => self.kings,
                 _ => panic!("Invalid piece type"),
             }
     }
@@ -335,17 +345,17 @@ impl Board {
     pub fn get_piece_at_square(&self, square: u8) -> Option<u8> {
         let mask = 1 << square;
         if self.pawns & mask != 0 {
-            return Some(piece_type::PAWN);
+            return Some(PAWN);
         } else if self.knights & mask != 0 {
-            return Some(piece_type::KNIGHT);
+            return Some(KNIGHT);
         } else if self.bishops & mask != 0 {
-            return Some(piece_type::BISHOP);
+            return Some(BISHOP);
         } else if self.rooks & mask != 0 {
-            return Some(piece_type::ROOK);
+            return Some(ROOK);
         } else if self.queens & mask != 0 {
-            return Some(piece_type::QUEEN);
+            return Some(QUEEN);
         } else if self.kings & mask != 0 {
-            return Some(piece_type::KING);
+            return Some(KING);
         }
         None
     }
@@ -443,54 +453,6 @@ impl Board {
         false
     }
 
-    /// Returns if a side has enough material to force mate.
-    ///
-    /// Note: This is different from the insufficient material rule in FIDE regulations.
-    /// FIDE regulations assume that any legal sequence of moves can force mate, which includes positions
-    /// where the opponent threw the match.
-    /// But in search, we assume that the opponent isn't throwing.
-    pub fn can_force_mate(&self, white: bool) -> bool {
-        let queens = self.get_bitboard(white, piece_type::QUEEN);
-        let rook = self.get_bitboard(white, piece_type::ROOK);
-        let bishops = self.get_bitboard(white, piece_type::BISHOP);
-        let knights = self.get_bitboard(white, piece_type::KNIGHT);
-        let pawns = self.get_bitboard(white, piece_type::PAWN);
-
-        let bishop_pair = self.has_bishop_pair(white);
-
-        queens > 0
-            || rook > 0
-            || pawns > 0
-            || bishop_pair
-            || (bishops > 0 && knights > 0)
-            || knights.count_ones() >= 3
-    }
-
-    pub fn has_bishop_pair(&self, white: bool) -> bool {
-        let bishops = self.get_bitboard(white, piece_type::BISHOP);
-        if bishops.count_ones() >= 2 {
-            let mut white_square_bishop = false;
-            let mut black_square_bishop = false;
-            let mut bishops = bishops;
-            while bishops > 0 {
-                let bishop_square = bishops.trailing_zeros() as u8;
-                bishops ^= mask(bishop_square);
-
-                if Self::is_white_square(bishop_square) {
-                    white_square_bishop = true;
-                } else {
-                    black_square_bishop = true;
-                }
-                if white_square_bishop && black_square_bishop {
-                    return true;
-                }
-            }
-            false
-        } else {
-            false
-        }
-    }
-
     fn is_white_square(square: u8) -> bool {
         (square + (square / 8)) % 2 == 1
     }
@@ -572,7 +534,7 @@ impl Board {
                         mov = Move::pawn_promotion(
                             start_square,
                             end_square,
-                            piece_type::KNIGHT,
+                            KNIGHT,
                             mask(end_square) & self.all_pieces() != 0,
                         )
                     }
@@ -580,7 +542,7 @@ impl Board {
                         mov = Move::pawn_promotion(
                             start_square,
                             end_square,
-                            piece_type::BISHOP,
+                            BISHOP,
                             mask(end_square) & self.all_pieces() != 0,
                         )
                     }
@@ -588,7 +550,7 @@ impl Board {
                         mov = Move::pawn_promotion(
                             start_square,
                             end_square,
-                            piece_type::ROOK,
+                            ROOK,
                             mask(end_square) & self.all_pieces() != 0,
                         )
                     }
@@ -596,7 +558,7 @@ impl Board {
                         mov = Move::pawn_promotion(
                             start_square,
                             end_square,
-                            piece_type::QUEEN,
+                            QUEEN,
                             mask(end_square) & self.all_pieces() != 0,
                         )
                     }
@@ -673,7 +635,7 @@ impl Board {
     }
 
     pub fn move_is_irreversible(&self, mov: &Move) -> bool {
-        if self.get_piece_at_square(mov.starting_index()) == Some(piece_type::PAWN) {
+        if self.get_piece_at_square(mov.starting_index()) == Some(PAWN) {
             return true;
         }
         if mov.is_capture() {
@@ -693,12 +655,14 @@ impl Board {
     /// - The last flags
     /// - The last Zobrist hash
     /// - The captured piece type, if any
-    pub fn make_move(&mut self, mov: &Move) -> (u8, u16, u64, Option<u8>) {
+    pub fn make_move(&mut self, mov: &Move) -> MoveMetadata {
         let last_halfmove_clock = self.halfmove_clock;
         let last_zobrist_hash = self.zobrist_hash;
+        let last_accumulator = self.nnue;
         // Handle null moves
         if mov.is_null() {
             return (
+                last_accumulator,
                 last_halfmove_clock,
                 self.make_null_move(),
                 last_zobrist_hash,
@@ -709,14 +673,16 @@ impl Board {
         match mov.flags() {
             0b0001 => {
                 return (
+                    last_accumulator,
                     last_halfmove_clock,
                     self.make_en_passant(mov),
                     last_zobrist_hash,
-                    Some(piece_type::PAWN),
+                    Some(PAWN),
                 );
             }
             0b0010 => {
                 return (
+                    last_accumulator,
                     last_halfmove_clock,
                     self.make_castle(mov),
                     last_zobrist_hash,
@@ -725,6 +691,7 @@ impl Board {
             }
             0b0011 => {
                 return (
+                    last_accumulator,
                     last_halfmove_clock,
                     self.make_double_pawn_push(mov),
                     last_zobrist_hash,
@@ -740,17 +707,17 @@ impl Board {
 
         // Get type of the piece being moved
         let moved_piece = if start_mask & self.pawns != 0 {
-            piece_type::PAWN
+            PAWN
         } else if start_mask & self.knights != 0 {
-            piece_type::KNIGHT
+            KNIGHT
         } else if start_mask & self.bishops != 0 {
-            piece_type::BISHOP
+            BISHOP
         } else if start_mask & self.rooks != 0 {
-            piece_type::ROOK
+            ROOK
         } else if start_mask & self.queens != 0 {
-            piece_type::QUEEN
+            QUEEN
         } else if start_mask & self.kings != 0 {
-            piece_type::KING
+            KING
         } else {
             panic!(
                 "Move {:?} at position {:?} has no piece at the start square",
@@ -762,15 +729,15 @@ impl Board {
         let white = start_mask & self.white != 0;
         // If the move is a capture, get the type of the captured piece
         let capture = if end_mask & self.pawns != 0 {
-            Some(piece_type::PAWN)
+            Some(PAWN)
         } else if end_mask & self.knights != 0 {
-            Some(piece_type::KNIGHT)
+            Some(KNIGHT)
         } else if end_mask & self.bishops != 0 {
-            Some(piece_type::BISHOP)
+            Some(BISHOP)
         } else if end_mask & self.rooks != 0 {
-            Some(piece_type::ROOK)
+            Some(ROOK)
         } else if end_mask & self.queens != 0 {
-            Some(piece_type::QUEEN)
+            Some(QUEEN)
         } else if end_mask & self.kings != 0 {
             panic!(
                 "Move {:?} at position {:?} is a king capture??????",
@@ -781,8 +748,42 @@ impl Board {
             None
         };
 
+        if let Some(net) = nnue::network() {
+            nnue::sub(
+                &mut self.nnue,
+                net,
+                moved_piece as usize,
+                white,
+                mov.starting_index() as usize,
+            );
+            // Promotions
+            let end_piece = match mov.flags() {
+                0b0100 => QUEEN,
+                0b0101 => ROOK,
+                0b0110 => BISHOP,
+                0b0111 => KNIGHT,
+                _ => moved_piece,
+            };
+            nnue::add(
+                &mut self.nnue,
+                net,
+                end_piece as usize,
+                white,
+                mov.ending_index() as usize,
+            );
+            if let Some(capture) = capture {
+                nnue::sub(
+                    &mut self.nnue,
+                    net,
+                    capture as usize,
+                    !white,
+                    mov.ending_index() as usize,
+                );
+            }
+        }
+
         // If a piece was captured or if the piece to move is a pawn, reset the halfmove clock
-        if capture.is_some() || moved_piece == piece_type::PAWN {
+        if capture.is_some() || moved_piece == PAWN {
             self.halfmove_clock = 0;
         } else {
             // Otherwise, increment it
@@ -791,32 +792,32 @@ impl Board {
 
         // Remove the captured piece from the board
         match &capture {
-            Some(piece_type::PAWN) => {
+            Some(PAWN) => {
                 self.pawns &= !end_mask;
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
                     [mov.ending_index() as usize][if white { 1 } else { 0 }][0];
             }
-            Some(piece_type::KNIGHT) => {
+            Some(KNIGHT) => {
                 self.knights &= !end_mask;
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
                     [mov.ending_index() as usize][if white { 1 } else { 0 }][1];
             }
-            Some(piece_type::BISHOP) => {
+            Some(BISHOP) => {
                 self.bishops &= !end_mask;
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
                     [mov.ending_index() as usize][if white { 1 } else { 0 }][2];
             }
-            Some(piece_type::ROOK) => {
+            Some(ROOK) => {
                 self.rooks &= !end_mask;
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
                     [mov.ending_index() as usize][if white { 1 } else { 0 }][3];
             }
-            Some(piece_type::QUEEN) => {
+            Some(QUEEN) => {
                 self.queens &= !end_mask;
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
                     [mov.ending_index() as usize][if white { 1 } else { 0 }][4];
             }
-            Some(piece_type::KING) => panic!("King capture??????"),
+            Some(KING) => panic!("King capture??????"),
             Some(_) => panic!("Invalid piece type"),
             None => {}
         }
@@ -832,7 +833,7 @@ impl Board {
         let start_piece_type_index;
         let end_piece_type_index;
         match moved_piece {
-            piece_type::PAWN => {
+            PAWN => {
                 self.pawns &= !start_mask;
                 start_piece_type_index = 0;
                 // Promotions
@@ -859,31 +860,31 @@ impl Board {
                     }
                 }
             }
-            piece_type::KNIGHT => {
+            KNIGHT => {
                 self.knights &= !start_mask;
                 self.knights |= end_mask;
                 start_piece_type_index = 1;
                 end_piece_type_index = 1;
             }
-            piece_type::BISHOP => {
+            BISHOP => {
                 self.bishops &= !start_mask;
                 self.bishops |= end_mask;
                 start_piece_type_index = 2;
                 end_piece_type_index = 2;
             }
-            piece_type::ROOK => {
+            ROOK => {
                 self.rooks &= !start_mask;
                 self.rooks |= end_mask;
                 start_piece_type_index = 3;
                 end_piece_type_index = 3;
             }
-            piece_type::QUEEN => {
+            QUEEN => {
                 self.queens &= !start_mask;
                 self.queens |= end_mask;
                 start_piece_type_index = 4;
                 end_piece_type_index = 4;
             }
-            piece_type::KING => {
+            KING => {
                 self.kings &= !start_mask;
                 self.kings |= end_mask;
                 start_piece_type_index = 5;
@@ -921,7 +922,7 @@ impl Board {
         if white {
             if self.kingside_castling_available(true) // If white's kingside castling is available,
                 // and either the H file rook moved, or the king moved
-                && ((moved_piece == piece_type::ROOK && mov.starting_index() == H1) || moved_piece == piece_type::KING)
+                && ((moved_piece == ROOK && mov.starting_index() == H1) || moved_piece == KING)
             {
                 // Then clear the flag for white's kingside castling
                 self.flags &= !1;
@@ -929,7 +930,7 @@ impl Board {
             }
             if self.queenside_castling_available(true) // If white's queenside castling is available,
                 // and either the A file rook or the king moved
-                && ((moved_piece == piece_type::ROOK && mov.starting_index() == A1) || moved_piece == piece_type::KING)
+                && ((moved_piece == ROOK && mov.starting_index() == A1) || moved_piece == KING)
             {
                 // Then clear the flag for white's queenside castling
                 self.flags &= !(1 << 1);
@@ -954,7 +955,7 @@ impl Board {
         } else {
             if self.kingside_castling_available(false) // If black's kingside castling is available,
                 // and either the H file rook moved, or the king moved
-                && ((moved_piece == piece_type::ROOK && mov.starting_index() == H8) || moved_piece == piece_type::KING)
+                && ((moved_piece == ROOK && mov.starting_index() == H8) || moved_piece == KING)
             {
                 // Then clear the flag for black's kingside castling
                 self.flags &= !(1 << 2);
@@ -962,7 +963,7 @@ impl Board {
             }
             if self.queenside_castling_available(false) // If black's queenside castling is available,
                 // and either the A file rook moved, or the king moved
-            && ((moved_piece == piece_type::ROOK && mov.starting_index() == A8) || moved_piece == piece_type::KING)
+            && ((moved_piece == ROOK && mov.starting_index() == A8) || moved_piece == KING)
             {
                 // Then clear the flag for black's queenside castling
                 self.flags &= !(1 << 3);
@@ -993,17 +994,25 @@ impl Board {
         );
 
         self.repetition_table.push(self.zobrist_hash);
-        (last_halfmove_clock, last_flags, last_zobrist_hash, capture)
+        (
+            last_accumulator,
+            last_halfmove_clock,
+            last_flags,
+            last_zobrist_hash,
+            capture,
+        )
     }
 
     /// Unmakes a move on the board state.
     ///
     /// Takes the last flag and the captured piece type as input.
-    pub fn unmake_move(&mut self, mov: &Move, metadata: (u8, u16, u64, Option<u8>)) {
-        let (last_halfmove_clock, last_flags, last_zobrist_hash, capture) = metadata;
+    pub fn unmake_move(&mut self, mov: &Move, metadata: MoveMetadata) {
+        let (last_accumulator, last_halfmove_clock, last_flags, last_zobrist_hash, capture) =
+            metadata;
         self.halfmove_clock = last_halfmove_clock;
         self.zobrist_hash = last_zobrist_hash;
         self.flags = last_flags;
+        self.nnue = last_accumulator;
         // Handle null moves
         if mov.is_null() {
             return;
@@ -1025,17 +1034,17 @@ impl Board {
         // End mask since we're unmaking the move from end to start
         let moved_piece = if mov.flags() != 0 || end_mask & self.pawns != 0 {
             // If flags are set, it's a promotion, so the move must be a pawn
-            piece_type::PAWN
+            PAWN
         } else if end_mask & self.knights != 0 {
-            piece_type::KNIGHT
+            KNIGHT
         } else if end_mask & self.bishops != 0 {
-            piece_type::BISHOP
+            BISHOP
         } else if end_mask & self.rooks != 0 {
-            piece_type::ROOK
+            ROOK
         } else if end_mask & self.queens != 0 {
-            piece_type::QUEEN
+            QUEEN
         } else if end_mask & self.kings != 0 {
-            piece_type::KING
+            KING
         } else {
             panic!("No piece at the end square");
         };
@@ -1043,7 +1052,7 @@ impl Board {
         let white = end_mask & self.white != 0;
 
         match moved_piece {
-            piece_type::PAWN => {
+            PAWN => {
                 self.pawns |= start_mask;
                 // Promotions
                 match mov.flags() {
@@ -1054,23 +1063,23 @@ impl Board {
                     _ => self.pawns &= !end_mask,
                 }
             }
-            piece_type::KNIGHT => {
+            KNIGHT => {
                 self.knights |= start_mask;
                 self.knights &= !end_mask;
             }
-            piece_type::BISHOP => {
+            BISHOP => {
                 self.bishops |= start_mask;
                 self.bishops &= !end_mask;
             }
-            piece_type::ROOK => {
+            ROOK => {
                 self.rooks |= start_mask;
                 self.rooks &= !end_mask;
             }
-            piece_type::QUEEN => {
+            QUEEN => {
                 self.queens |= start_mask;
                 self.queens &= !end_mask;
             }
-            piece_type::KING => {
+            KING => {
                 self.kings |= start_mask;
                 self.kings &= !end_mask;
             }
@@ -1085,12 +1094,12 @@ impl Board {
         }
 
         match capture {
-            Some(piece_type::PAWN) => self.pawns |= end_mask,
-            Some(piece_type::KNIGHT) => self.knights |= end_mask,
-            Some(piece_type::BISHOP) => self.bishops |= end_mask,
-            Some(piece_type::ROOK) => self.rooks |= end_mask,
-            Some(piece_type::QUEEN) => self.queens |= end_mask,
-            Some(piece_type::KING) => panic!("King capture??????"),
+            Some(PAWN) => self.pawns |= end_mask,
+            Some(KNIGHT) => self.knights |= end_mask,
+            Some(BISHOP) => self.bishops |= end_mask,
+            Some(ROOK) => self.rooks |= end_mask,
+            Some(QUEEN) => self.queens |= end_mask,
+            Some(KING) => panic!("King capture??????"),
             Some(_) => panic!("Invalid piece type"),
             None => {}
         }
@@ -1111,10 +1120,27 @@ impl Board {
             mov.flags() == 0b0011,
             "Double pawn push must have flags 0b0011"
         );
+
         let start_mask = mov.starting_mask();
         let end_mask = mov.ending_mask();
-
         let white = self.white & start_mask != 0;
+        if let Some(net) = nnue::network() {
+            nnue::sub(
+                &mut self.nnue,
+                net,
+                PAWN as usize,
+                white,
+                mov.starting_index() as usize,
+            );
+            nnue::add(
+                &mut self.nnue,
+                net,
+                PAWN as usize,
+                white,
+                mov.ending_index() as usize,
+            );
+        }
+
         if white {
             self.white &= !start_mask;
             self.white |= end_mask;
@@ -1195,8 +1221,35 @@ impl Board {
 
         let start_mask = mov.starting_mask();
         let end_mask = mov.ending_mask();
-
         let white = self.white & start_mask != 0;
+        if let Some(net) = nnue::network() {
+            nnue::sub(
+                &mut self.nnue,
+                net,
+                PAWN as usize,
+                white,
+                mov.starting_index() as usize,
+            );
+            nnue::add(
+                &mut self.nnue,
+                net,
+                PAWN as usize,
+                white,
+                mov.ending_index() as usize,
+            );
+            nnue::sub(
+                &mut self.nnue,
+                net,
+                PAWN as usize,
+                !white,
+                if white {
+                    mov.ending_index() - 8
+                } else {
+                    mov.ending_index() + 8
+                } as usize,
+            );
+        }
+
         let capture_index = if white {
             mov.ending_index() - 8
         } else {
@@ -1286,29 +1339,29 @@ impl Board {
 
         let king_start_mask = mov.starting_mask();
         let king_end_mask = mov.ending_mask();
-        let rook_start_mask;
-        let rook_end_mask;
+        let rook_start;
+        let rook_end;
         if white {
             if kingside {
-                rook_start_mask = mask(H1);
-                rook_end_mask = mask(F1);
+                rook_start = H1;
+                rook_end = F1;
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[H1 as usize][0][3];
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[F1 as usize][0][3];
             } else {
-                rook_start_mask = mask(A1);
-                rook_end_mask = mask(D1);
+                rook_start = A1;
+                rook_end = D1;
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[A1 as usize][0][3];
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[D1 as usize][0][3];
             }
         } else {
             if kingside {
-                rook_start_mask = mask(H8);
-                rook_end_mask = mask(F8);
+                rook_start = H8;
+                rook_end = F8;
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[H8 as usize][1][3];
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[F8 as usize][1][3];
             } else {
-                rook_start_mask = mask(A8);
-                rook_end_mask = mask(D8);
+                rook_start = A8;
+                rook_end = D8;
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[A8 as usize][1][3];
                 self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[D8 as usize][1][3];
             }
@@ -1317,6 +1370,34 @@ impl Board {
             [!white as usize][5];
         self.zobrist_hash ^=
             self.zobrist_numbers.piece_square_hash[mov.ending_index() as usize][!white as usize][5];
+
+        if let Some(net) = nnue::network() {
+            nnue::sub(
+                &mut self.nnue,
+                net,
+                KING as usize,
+                white,
+                mov.starting_index() as usize,
+            );
+            nnue::add(
+                &mut self.nnue,
+                net,
+                KING as usize,
+                white,
+                mov.ending_index() as usize,
+            );
+            nnue::sub(
+                &mut self.nnue,
+                net,
+                ROOK as usize,
+                white,
+                rook_start as usize,
+            );
+            nnue::add(&mut self.nnue, net, ROOK as usize, white, rook_end as usize);
+        }
+
+        let rook_start_mask = mask(rook_start);
+        let rook_end_mask = mask(rook_end);
 
         self.kings &= !king_start_mask;
         self.kings |= king_end_mask;
@@ -1426,7 +1507,7 @@ mod tests {
     use super::super::mov::Move;
     use super::super::mov::squares::{A1, A2, A3, A7, B8, C3, C6, E4, E5};
     use super::Board;
-    use crate::move_generation::mov::piece_type;
+    use crate::move_generation::mov::piece_type::*;
 
     #[test]
     fn test_load_starting() {
@@ -1435,62 +1516,62 @@ mod tests {
         test_bitboard(0xFFFF000000000000, board.black, "all black");
         test_bitboard(
             0x000000000000FF00,
-            board.get_bitboard(true, piece_type::PAWN),
+            board.get_bitboard(true, PAWN),
             "white pawns",
         );
         test_bitboard(
             0x00FF000000000000,
-            board.get_bitboard(false, piece_type::PAWN),
+            board.get_bitboard(false, PAWN),
             "black pawns",
         );
         test_bitboard(
             0x0000000000000042,
-            board.get_bitboard(true, piece_type::KNIGHT),
+            board.get_bitboard(true, KNIGHT),
             "white knights",
         );
         test_bitboard(
             0x4200000000000000,
-            board.get_bitboard(false, piece_type::KNIGHT),
+            board.get_bitboard(false, KNIGHT),
             "black knights",
         );
         test_bitboard(
             0x0000000000000024,
-            board.get_bitboard(true, piece_type::BISHOP),
+            board.get_bitboard(true, BISHOP),
             "white bishops",
         );
         test_bitboard(
             0x2400000000000000,
-            board.get_bitboard(false, piece_type::BISHOP),
+            board.get_bitboard(false, BISHOP),
             "black bishops",
         );
         test_bitboard(
             0x0000000000000081,
-            board.get_bitboard(true, piece_type::ROOK),
+            board.get_bitboard(true, ROOK),
             "white rooks",
         );
         test_bitboard(
             0x8100000000000000,
-            board.get_bitboard(false, piece_type::ROOK),
+            board.get_bitboard(false, ROOK),
             "black rooks",
         );
         test_bitboard(
             0x0000000000000008,
-            board.get_bitboard(true, piece_type::QUEEN),
+            board.get_bitboard(true, QUEEN),
             "white queen",
         );
         test_bitboard(
             0x0800000000000000,
-            board.get_bitboard(false, piece_type::QUEEN),
+            board.get_bitboard(false, QUEEN),
             "black queen",
         );
         test_bitboard(
             0x0000000000000010,
-            board.get_bitboard(true, piece_type::KING),
+            board.get_bitboard(true, KING),
             "white king",
         );
         test_bitboard(
             0x1000000000000000,
-            board.get_bitboard(false, piece_type::KING),
+            board.get_bitboard(false, KING),
             "black king",
         );
         assert_eq!(board.get_halfmove_clock(), 0);
@@ -1505,62 +1586,62 @@ mod tests {
             Board::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0");
         test_bitboard(
             0x000000081000E700,
-            board.get_bitboard(true, piece_type::PAWN),
+            board.get_bitboard(true, PAWN),
             "white pawns",
         );
         test_bitboard(
             0x002D500002800000,
-            board.get_bitboard(false, piece_type::PAWN),
+            board.get_bitboard(false, PAWN),
             "black pawns",
         );
         test_bitboard(
             0x0000001000040000,
-            board.get_bitboard(true, piece_type::KNIGHT),
+            board.get_bitboard(true, KNIGHT),
             "white knights",
         );
         test_bitboard(
             0x0000220000000000,
-            board.get_bitboard(false, piece_type::KNIGHT),
+            board.get_bitboard(false, KNIGHT),
             "black knights",
         );
         test_bitboard(
             0x0000000000001800,
-            board.get_bitboard(true, piece_type::BISHOP),
+            board.get_bitboard(true, BISHOP),
             "white bishops",
         );
         test_bitboard(
             0x0040010000000000,
-            board.get_bitboard(false, piece_type::BISHOP),
+            board.get_bitboard(false, BISHOP),
             "black bishops",
         );
         test_bitboard(
             0x0000000000000081,
-            board.get_bitboard(true, piece_type::ROOK),
+            board.get_bitboard(true, ROOK),
             "white rooks",
         );
         test_bitboard(
             0x8100000000000000,
-            board.get_bitboard(false, piece_type::ROOK),
+            board.get_bitboard(false, ROOK),
             "black rooks",
         );
         test_bitboard(
             0x0000000000200000,
-            board.get_bitboard(true, piece_type::QUEEN),
+            board.get_bitboard(true, QUEEN),
             "white queens",
         );
         test_bitboard(
             0x0010000000000000,
-            board.get_bitboard(false, piece_type::QUEEN),
+            board.get_bitboard(false, QUEEN),
             "black queens",
         );
         test_bitboard(
             0x0000000000000010,
-            board.get_bitboard(true, piece_type::KING),
+            board.get_bitboard(true, KING),
             "white king",
         );
         test_bitboard(
             0x1000000000000000,
-            board.get_bitboard(false, piece_type::KING),
+            board.get_bitboard(false, KING),
             "black king",
         );
         assert_eq!(board.get_halfmove_clock(), 0);
@@ -1663,7 +1744,7 @@ mod tests {
         // Test pawn promotion
         let start_board = Board::from_fen("1b2k3/P7/8/8/8/8/8/4K3 w - - 0 1");
         let mut board = start_board.clone();
-        let mov = Move::pawn_promotion(A7, B8, piece_type::QUEEN, true);
+        let mov = Move::pawn_promotion(A7, B8, QUEEN, true);
         let metadata = board.make_move(&mov);
         assert_eq!(board, Board::from_fen("1Q2k3/8/8/8/8/8/8/4K3 b - - 0 1"));
         board.unmake_move(&mov, metadata);
@@ -1745,5 +1826,42 @@ mod tests {
         // Test unmake black queenside castle
         board.unmake_move(&mov, metadata);
         assert_eq!(board, start_board);
+    }
+
+    #[test]
+    fn test_nnue_accumulator_stays_in_sync() {
+        crate::nnue::init(crate::nnue::Network::deterministic());
+        let net = crate::nnue::network().unwrap();
+
+        for fen in [
+            // Kiwipete
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            // En passant
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+            // Double pawn push
+            "4k3/P7/8/8/8/8/P7/4K3 w - - 0 1",
+            // Promotion capture
+            "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+        ] {
+            let mut board = Board::from_fen(fen);
+            let before = board.nnue;
+            assert_eq!(board.nnue, net.build(&board), "initial refresh: {fen}");
+
+            let legal = crate::move_generation::legal_moves(&board);
+            for i in 0..legal.length {
+                let mov = legal[i];
+                let metadata = board.make_move(&mov);
+                assert_eq!(
+                    board.nnue,
+                    net.build(&board),
+                    "incremental update diverged after {mov} in {fen}"
+                );
+                board.unmake_move(&mov, metadata);
+                assert_eq!(
+                    board.nnue, before,
+                    "unmake did not restore the accumulator: {mov} in {fen}"
+                );
+            }
+        }
     }
 }
