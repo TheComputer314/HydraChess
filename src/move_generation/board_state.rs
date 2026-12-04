@@ -322,10 +322,8 @@ impl Board {
             repetition_table: Vec::new(),
             nnue: Accumulator::ZERO,
         };
-        // If a network is loaded, build the accumulator for this position once.
-        if let Some(net) = nnue::network() {
-            board.nnue = net.build(&board);
-        }
+        // Build the accumulator for this position once.
+        board.nnue = nnue::network().build(&board);
         board
     }
 
@@ -748,38 +746,37 @@ impl Board {
             None
         };
 
-        if let Some(net) = nnue::network() {
+        let net = nnue::network();
+        nnue::sub(
+            &mut self.nnue,
+            net,
+            moved_piece as usize,
+            white,
+            mov.starting_index() as usize,
+        );
+        // Promotions
+        let end_piece = match mov.flags() {
+            0b0100 => QUEEN,
+            0b0101 => ROOK,
+            0b0110 => BISHOP,
+            0b0111 => KNIGHT,
+            _ => moved_piece,
+        };
+        nnue::add(
+            &mut self.nnue,
+            net,
+            end_piece as usize,
+            white,
+            mov.ending_index() as usize,
+        );
+        if let Some(capture) = capture {
             nnue::sub(
                 &mut self.nnue,
                 net,
-                moved_piece as usize,
-                white,
-                mov.starting_index() as usize,
-            );
-            // Promotions
-            let end_piece = match mov.flags() {
-                0b0100 => QUEEN,
-                0b0101 => ROOK,
-                0b0110 => BISHOP,
-                0b0111 => KNIGHT,
-                _ => moved_piece,
-            };
-            nnue::add(
-                &mut self.nnue,
-                net,
-                end_piece as usize,
-                white,
+                capture as usize,
+                !white,
                 mov.ending_index() as usize,
             );
-            if let Some(capture) = capture {
-                nnue::sub(
-                    &mut self.nnue,
-                    net,
-                    capture as usize,
-                    !white,
-                    mov.ending_index() as usize,
-                );
-            }
         }
 
         // If a piece was captured or if the piece to move is a pawn, reset the halfmove clock
@@ -1124,22 +1121,21 @@ impl Board {
         let start_mask = mov.starting_mask();
         let end_mask = mov.ending_mask();
         let white = self.white & start_mask != 0;
-        if let Some(net) = nnue::network() {
-            nnue::sub(
-                &mut self.nnue,
-                net,
-                PAWN as usize,
-                white,
-                mov.starting_index() as usize,
-            );
-            nnue::add(
-                &mut self.nnue,
-                net,
-                PAWN as usize,
-                white,
-                mov.ending_index() as usize,
-            );
-        }
+        let net = nnue::network();
+        nnue::sub(
+            &mut self.nnue,
+            net,
+            PAWN as usize,
+            white,
+            mov.starting_index() as usize,
+        );
+        nnue::add(
+            &mut self.nnue,
+            net,
+            PAWN as usize,
+            white,
+            mov.ending_index() as usize,
+        );
 
         if white {
             self.white &= !start_mask;
@@ -1222,33 +1218,32 @@ impl Board {
         let start_mask = mov.starting_mask();
         let end_mask = mov.ending_mask();
         let white = self.white & start_mask != 0;
-        if let Some(net) = nnue::network() {
-            nnue::sub(
-                &mut self.nnue,
-                net,
-                PAWN as usize,
-                white,
-                mov.starting_index() as usize,
-            );
-            nnue::add(
-                &mut self.nnue,
-                net,
-                PAWN as usize,
-                white,
-                mov.ending_index() as usize,
-            );
-            nnue::sub(
-                &mut self.nnue,
-                net,
-                PAWN as usize,
-                !white,
-                if white {
-                    mov.ending_index() - 8
-                } else {
-                    mov.ending_index() + 8
-                } as usize,
-            );
-        }
+        let net = nnue::network();
+        nnue::sub(
+            &mut self.nnue,
+            net,
+            PAWN as usize,
+            white,
+            mov.starting_index() as usize,
+        );
+        nnue::add(
+            &mut self.nnue,
+            net,
+            PAWN as usize,
+            white,
+            mov.ending_index() as usize,
+        );
+        nnue::sub(
+            &mut self.nnue,
+            net,
+            PAWN as usize,
+            !white,
+            if white {
+                mov.ending_index() - 8
+            } else {
+                mov.ending_index() + 8
+            } as usize,
+        );
 
         let capture_index = if white {
             mov.ending_index() - 8
@@ -1371,30 +1366,29 @@ impl Board {
         self.zobrist_hash ^=
             self.zobrist_numbers.piece_square_hash[mov.ending_index() as usize][!white as usize][5];
 
-        if let Some(net) = nnue::network() {
-            nnue::sub(
-                &mut self.nnue,
-                net,
-                KING as usize,
-                white,
-                mov.starting_index() as usize,
-            );
-            nnue::add(
-                &mut self.nnue,
-                net,
-                KING as usize,
-                white,
-                mov.ending_index() as usize,
-            );
-            nnue::sub(
-                &mut self.nnue,
-                net,
-                ROOK as usize,
-                white,
-                rook_start as usize,
-            );
-            nnue::add(&mut self.nnue, net, ROOK as usize, white, rook_end as usize);
-        }
+        let net = nnue::network();
+        nnue::sub(
+            &mut self.nnue,
+            net,
+            KING as usize,
+            white,
+            mov.starting_index() as usize,
+        );
+        nnue::add(
+            &mut self.nnue,
+            net,
+            KING as usize,
+            white,
+            mov.ending_index() as usize,
+        );
+        nnue::sub(
+            &mut self.nnue,
+            net,
+            ROOK as usize,
+            white,
+            rook_start as usize,
+        );
+        nnue::add(&mut self.nnue, net, ROOK as usize, white, rook_end as usize);
 
         let rook_start_mask = mask(rook_start);
         let rook_end_mask = mask(rook_end);
@@ -1830,8 +1824,7 @@ mod tests {
 
     #[test]
     fn test_nnue_accumulator_stays_in_sync() {
-        crate::nnue::init(crate::nnue::Network::deterministic());
-        let net = crate::nnue::network().unwrap();
+        let net = crate::nnue::network();
 
         for fen in [
             // Kiwipete

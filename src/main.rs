@@ -21,6 +21,8 @@ fn main() {
         }));
     }
 
+    nnue::load_embedded();
+
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut stdin_lines = stdin.lock().lines();

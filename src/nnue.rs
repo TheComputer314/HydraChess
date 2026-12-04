@@ -3,7 +3,6 @@ use std::sync::OnceLock;
 
 pub const HIDDEN_SIZE: usize = 256;
 /// Features per perspective: 2 colors * 6 piece types * 64 squares.
-#[allow(dead_code)] // used by the .nnue loader, which is not wired up yet
 pub const FEATURES: usize = 768;
 
 /// Quantization scale of the feature activations.
@@ -29,7 +28,8 @@ impl Accumulator {
 /// All network weights.
 pub struct Network {
     pub feature_biases: [i16; HIDDEN_SIZE],
-    // Input-major: feature n's weight row is feature_weights[n*N .. n*N+N]
+    // Input-major: feature f's weight row is
+    // feature_weights[f*HIDDEN_SIZE .. f*HIDDEN_SIZE+HIDDEN_SIZE]
     pub feature_weights: Vec<i16>,
 
     pub out_biases: [i32; 1],
@@ -38,15 +38,18 @@ pub struct Network {
 
 static NETWORK: OnceLock<Network> = OnceLock::new();
 
-/// Loads the network. Call once, before creating any `Board`.
-#[allow(dead_code)] // entry point for the .nnue loader
-pub fn init(network: Network) {
-    let _ = NETWORK.set(network);
+static EMBEDDED_NET: &[u8] = include_bytes!("nnue/net.nnue"); // TODO
+
+/// Initializes the network from the embedded blob.
+pub fn load_embedded() {
+    let net = Network::from_bullet(EMBEDDED_NET)
+        .unwrap_or_else(|e| panic!("invalid embedded NNUE network: {e}"));
+    let _ = NETWORK.set(net);
 }
 
 #[inline(always)]
-pub fn network() -> Option<&'static Network> {
-    NETWORK.get()
+pub fn network() -> &'static Network {
+    NETWORK.get().unwrap()
 }
 
 #[inline(always)]
@@ -112,6 +115,43 @@ pub fn sub(
 }
 
 impl Network {
+    /// Parses weights from bullet's format
+    pub fn from_bullet(bytes: &[u8]) -> Result<Network, String> {
+        const FT_WEIGHTS_BYTES: usize = FEATURES * HIDDEN_SIZE * 2;
+        const EXPECTED: usize = HIDDEN_SIZE * 2 + FT_WEIGHTS_BYTES + 4 + 2 * HIDDEN_SIZE;
+
+        if bytes.len() < EXPECTED {
+            return Err(format!(
+                "quantised net is too small: {} bytes, expected at least {EXPECTED}",
+                bytes.len()
+            ));
+        }
+
+        let mut r = Reader { bytes, pos: 0 };
+        let feature_biases: [i16; HIDDEN_SIZE] = r
+            .i16s(HIDDEN_SIZE)?
+            .try_into()
+            .map_err(|_| "wrong feature-bias length".to_string())?;
+        let feature_weights = r.i16s(FEATURES * HIDDEN_SIZE)?;
+        let out_bias = r.i32s(1)?[0];
+        let out_weights = r.i8s(2 * HIDDEN_SIZE)?;
+
+        // bullet pads the file out to a multiple of 64 bytes.
+        let padding = r.remaining();
+        if padding >= 64 {
+            return Err(format!(
+                "unexpected {padding} trailing bytes in quantised net"
+            ));
+        }
+
+        Ok(Network {
+            feature_biases,
+            feature_weights,
+            out_biases: [out_bias],
+            out_weights,
+        })
+    }
+
     pub fn build(&self, board: &Board) -> Accumulator {
         let mut acc = Accumulator {
             white: self.feature_biases,
@@ -137,9 +177,7 @@ fn screlu(value: i16) -> u8 {
 
 /// Evaluate the board position from the accumulator.
 pub fn evaluate(board: &Board) -> i16 {
-    let Some(net) = network() else {
-        return 0;
-    };
+    let net = network();
 
     let stm_white = board.white_to_move();
     // Side-to-move perspective first, then the opponent's.
@@ -200,5 +238,89 @@ impl Network {
             out_biases: [0; 1],
             out_weights,
         }
+    }
+}
+
+/// Reader for bullet's format.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], String> {
+        let end = self.pos.checked_add(len).ok_or("NNUE offset overflow")?;
+        let slice = self.bytes.get(self.pos..end).ok_or("truncated NNUE file")?;
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn i16s(&mut self, count: usize) -> Result<Vec<i16>, String> {
+        Ok(self
+            .take(count * 2)?
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect())
+    }
+
+    fn i32s(&mut self, count: usize) -> Result<Vec<i32>, String> {
+        Ok(self
+            .take(count * 4)?
+            .chunks_exact(4)
+            .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect())
+    }
+
+    fn i8s(&mut self, count: usize) -> Result<Vec<i8>, String> {
+        Ok(self.take(count)?.iter().map(|&b| b as i8).collect())
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len() - self.pos
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_network_parses() {
+        Network::from_bullet(EMBEDDED_NET).expect("embedded network should parse");
+    }
+
+    #[test]
+    fn from_bytes_rejects_truncated_networks() {
+        // Too short to hold the layout at all.
+        assert!(Network::from_bullet(b"not a network").is_err());
+        // Long enough to start parsing, but missing the tail.
+        assert!(Network::from_bullet(&vec![0u8; 1024]).is_err());
+    }
+
+    #[test]
+    fn from_bytes_accepts_bullet_quantised_layout() {
+        let net = Network::deterministic();
+
+        // bullet `quantised.bin`: l0b, l0w, l1b, l1w, padded to a multiple of 64.
+        let mut bytes = Vec::new();
+        for &b in &net.feature_biases {
+            bytes.extend_from_slice(&b.to_le_bytes());
+        }
+        for &w in &net.feature_weights {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        bytes.extend_from_slice(&net.out_biases[0].to_le_bytes());
+        for &w in &net.out_weights {
+            bytes.push(w as u8);
+        }
+        while bytes.len() % 64 != 0 {
+            bytes.push(0);
+        }
+
+        let parsed = Network::from_bullet(&bytes).expect("bullet-style net should parse");
+        assert_eq!(parsed.feature_biases, net.feature_biases);
+        assert_eq!(parsed.feature_weights, net.feature_weights);
+        assert_eq!(parsed.out_biases, net.out_biases);
+        assert_eq!(parsed.out_weights, net.out_weights);
     }
 }
