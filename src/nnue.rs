@@ -1,16 +1,16 @@
 use crate::move_generation::Board;
 use std::sync::OnceLock;
 
-pub const HIDDEN_SIZE: usize = 256;
+pub const HIDDEN_SIZE: usize = 128;
 /// Features per perspective: 2 colors * 6 piece types * 64 squares.
 pub const FEATURES: usize = 768;
 
 /// Quantization scale of the feature activations.
 pub const QA: i32 = 255;
-/// Quantization scale of the output layer's int8 weights.
+/// Quantization scale of the output layer's weights.
 pub const QB: i32 = 64;
 /// Scale to centipawns.
-pub const SCALE: i32 = 400;
+pub const SCALE: i32 = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Accumulator {
@@ -27,18 +27,17 @@ impl Accumulator {
 
 /// All network weights.
 pub struct Network {
-    pub feature_biases: [i16; HIDDEN_SIZE],
     // Input-major: feature f's weight row is
     // feature_weights[f*HIDDEN_SIZE .. f*HIDDEN_SIZE+HIDDEN_SIZE]
     pub feature_weights: Vec<i16>,
-
-    pub out_biases: [i32; 1],
-    pub out_weights: Vec<i8>,
+    pub feature_biases: [i16; HIDDEN_SIZE],
+    pub out_weights: Vec<i16>,
+    pub out_biases: i16,
 }
 
 static NETWORK: OnceLock<Network> = OnceLock::new();
 
-static EMBEDDED_NET: &[u8] = include_bytes!("nnue/net.nnue"); // TODO
+static EMBEDDED_NET: &[u8] = include_bytes!("nnue/quantised.bin");
 
 /// Initializes the network from the embedded blob.
 pub fn load_embedded() {
@@ -49,7 +48,16 @@ pub fn load_embedded() {
 
 #[inline(always)]
 pub fn network() -> &'static Network {
-    NETWORK.get().unwrap()
+    #[cfg(test)]
+    {
+        NETWORK.get_or_init(|| {
+            Network::from_bullet(EMBEDDED_NET).expect("embedded network should parse")
+        })
+    }
+    #[cfg(not(test))]
+    {
+        NETWORK.get().unwrap()
+    }
 }
 
 #[inline(always)]
@@ -65,7 +73,7 @@ pub fn feature_index(
     } else {
         square ^ 56
     };
-    let relative_color = usize::from(piece_is_white == perspective_white);
+    let relative_color = usize::from(piece_is_white != perspective_white);
     relative_color * 384 + piece * 64 + square
 }
 
@@ -115,26 +123,26 @@ pub fn sub(
 }
 
 impl Network {
-    /// Parses weights from bullet's format
     pub fn from_bullet(bytes: &[u8]) -> Result<Network, String> {
-        const FT_WEIGHTS_BYTES: usize = FEATURES * HIDDEN_SIZE * 2;
-        const EXPECTED: usize = HIDDEN_SIZE * 2 + FT_WEIGHTS_BYTES + 4 + 2 * HIDDEN_SIZE;
+        const FT_WEIGHTS: usize = FEATURES * HIDDEN_SIZE;
+        const OUT_WEIGHTS: usize = 2 * HIDDEN_SIZE;
+        const EXPECTED: usize = FT_WEIGHTS * 2 + HIDDEN_SIZE * 2 + OUT_WEIGHTS * 2 + 2;
 
         if bytes.len() < EXPECTED {
             return Err(format!(
-                "quantised net is too small: {} bytes, expected at least {EXPECTED}",
+                "quantised net is too small: {} bytes, expected at least {EXPECTED} for HIDDEN_SIZE = {HIDDEN_SIZE}",
                 bytes.len()
             ));
         }
 
         let mut r = Reader { bytes, pos: 0 };
+        let feature_weights = r.i16s(FT_WEIGHTS)?;
         let feature_biases: [i16; HIDDEN_SIZE] = r
             .i16s(HIDDEN_SIZE)?
             .try_into()
             .map_err(|_| "wrong feature-bias length".to_string())?;
-        let feature_weights = r.i16s(FEATURES * HIDDEN_SIZE)?;
-        let out_bias = r.i32s(1)?[0];
-        let out_weights = r.i8s(2 * HIDDEN_SIZE)?;
+        let out_weights = r.i16s(OUT_WEIGHTS)?;
+        let out_bias = r.i16s(1)?[0];
 
         // bullet pads the file out to a multiple of 64 bytes.
         let padding = r.remaining();
@@ -145,10 +153,10 @@ impl Network {
         }
 
         Ok(Network {
-            feature_biases,
             feature_weights,
-            out_biases: [out_bias],
+            feature_biases,
             out_weights,
+            out_biases: out_bias,
         })
     }
 
@@ -170,9 +178,9 @@ impl Network {
 
 /// SCReLU: squared clipped ReLU on an `i16` accumulator value.
 #[inline(always)]
-fn screlu(value: i16) -> u8 {
+fn screlu(value: i16) -> i32 {
     let v = i32::from(value).clamp(0, QA);
-    (v * v / QA) as u8
+    v * v
 }
 
 /// Evaluate the board position from the accumulator.
@@ -187,18 +195,18 @@ pub fn evaluate(board: &Board) -> i16 {
         (&board.nnue.black, &board.nnue.white)
     };
 
-    let mut act = [0u8; 2 * HIDDEN_SIZE];
+    let mut out = 0i64;
     for i in 0..HIDDEN_SIZE {
-        act[i] = screlu(us[i]);
-        act[HIDDEN_SIZE + i] = screlu(them[i]);
+        out += i64::from(screlu(us[i])) * i64::from(net.out_weights[i]);
+        out += i64::from(screlu(them[i])) * i64::from(net.out_weights[HIDDEN_SIZE + i]);
     }
 
-    let mut out = net.out_biases[0];
-    for i in 0..2 * HIDDEN_SIZE {
-        out += i32::from(act[i]) * i32::from(net.out_weights[i]);
-    }
+    out /= i64::from(QA);
+    out += i64::from(net.out_biases);
+    out *= i64::from(SCALE);
+    out /= i64::from(QA * QB);
 
-    let stm_score = (out * SCALE / (QA * QB)) as i16;
+    let stm_score = out as i16;
     if stm_white { stm_score } else { -stm_score }
 }
 
@@ -227,16 +235,16 @@ impl Network {
         for w in feature_weights.iter_mut() {
             *w = next(&mut state);
         }
-        let mut out_weights = vec![0i8; 2 * HIDDEN_SIZE];
+        let mut out_weights = vec![0i16; 2 * HIDDEN_SIZE];
         for w in out_weights.iter_mut() {
-            *w = next(&mut state) as i8;
+            *w = next(&mut state);
         }
 
         Network {
-            feature_biases: [0; HIDDEN_SIZE],
             feature_weights,
-            out_biases: [0; 1],
+            feature_biases: [0; HIDDEN_SIZE],
             out_weights,
+            out_biases: 0,
         }
     }
 }
@@ -261,18 +269,6 @@ impl<'a> Reader<'a> {
             .chunks_exact(2)
             .map(|c| i16::from_le_bytes([c[0], c[1]]))
             .collect())
-    }
-
-    fn i32s(&mut self, count: usize) -> Result<Vec<i32>, String> {
-        Ok(self
-            .take(count * 4)?
-            .chunks_exact(4)
-            .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-            .collect())
-    }
-
-    fn i8s(&mut self, count: usize) -> Result<Vec<i8>, String> {
-        Ok(self.take(count)?.iter().map(|&b| b as i8).collect())
     }
 
     fn remaining(&self) -> usize {
@@ -301,26 +297,26 @@ mod tests {
     fn from_bytes_accepts_bullet_quantised_layout() {
         let net = Network::deterministic();
 
-        // bullet `quantised.bin`: l0b, l0w, l1b, l1w, padded to a multiple of 64.
+        // bullet `quantised.bin`: l0w, l0b, l1w, l1b (all i16), padded to 64.
         let mut bytes = Vec::new();
-        for &b in &net.feature_biases {
-            bytes.extend_from_slice(&b.to_le_bytes());
-        }
         for &w in &net.feature_weights {
             bytes.extend_from_slice(&w.to_le_bytes());
         }
-        bytes.extend_from_slice(&net.out_biases[0].to_le_bytes());
-        for &w in &net.out_weights {
-            bytes.push(w as u8);
+        for &b in &net.feature_biases {
+            bytes.extend_from_slice(&b.to_le_bytes());
         }
+        for &w in &net.out_weights {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        bytes.extend_from_slice(&net.out_biases.to_le_bytes());
         while bytes.len() % 64 != 0 {
             bytes.push(0);
         }
 
         let parsed = Network::from_bullet(&bytes).expect("bullet-style net should parse");
-        assert_eq!(parsed.feature_biases, net.feature_biases);
         assert_eq!(parsed.feature_weights, net.feature_weights);
-        assert_eq!(parsed.out_biases, net.out_biases);
+        assert_eq!(parsed.feature_biases, net.feature_biases);
         assert_eq!(parsed.out_weights, net.out_weights);
+        assert_eq!(parsed.out_biases, net.out_biases);
     }
 }
