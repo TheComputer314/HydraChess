@@ -1,4 +1,14 @@
 #!/bin/bash
+#SBATCH -c 32
+#SBATCH --ntasks 1
+#SBATCH -N 1
+#SBATCH --mem=10G
+#SBATCH -p cpu
+#SBATCH --constraint="x86_64_v3|x86_64_v4"
+#SBATCH --mail-type=ALL
+#SBATCH -t 01:00:00
+#SBATCH -o slurm-sprt.out
+
 set -euo pipefail
 
 # Default SPRT parameters
@@ -6,6 +16,7 @@ ELO0=0
 ELO1=5
 ALPHA=0.05
 BETA=0.1
+CONCURRENCY=20
 
 # Usage function
 usage() {
@@ -20,9 +31,10 @@ Parameters:
   --elo1=Y        SPRT elo1 (default: 5)
   --alpha=A       SPRT alpha (default: 0.05)
   --beta=B        SPRT beta (default: 0.1)
+  --concurrency=C Number of games to run simultaneously (default: 20)
 
 Example:
-  $0 abc1234 --elo0=0 --elo1=5 --alpha=0.05 --beta=0.1
+  $0 abc1234 --elo0=0 --elo1=5 --alpha=0.05 --beta=0.1 --concurrency=32
 EOF
     exit 1
 }
@@ -41,6 +53,7 @@ while [ $# -gt 0 ]; do
         --elo1=*) ELO1="${1#*=}" ;;
         --alpha=*) ALPHA="${1#*=}" ;;
         --beta=*) BETA="${1#*=}" ;;
+        --concurrency=*) CONCURRENCY="${1#*=}" ;;
         -h|--help) usage ;;
         *) echo "Unknown option: $1"; usage ;;
     esac
@@ -98,6 +111,6 @@ fastchess \
     -ratinginterval 5 \
     -sprt elo0=$ELO0 elo1=$ELO1 alpha=$ALPHA beta=$BETA \
     -report penta=true \
-    -concurrency 20
+    -concurrency $CONCURRENCY
 
 echo "=== SPRT test complete ==="
