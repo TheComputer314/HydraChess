@@ -1179,12 +1179,6 @@ impl Search {
                         + history
                 }
             } else {
-                let static_eval = nnue::delta_eval(
-                    mov,
-                    board.get_piece_at_square(mov.starting_index()).unwrap(),
-                    board.white_to_move(),
-                    board.all_pieces().count_ones(),
-                );
                 let mut history_score = self.butterfly_history[board.white_to_move() as usize]
                     [mov.starting_index() as usize][mov.ending_index() as usize];
                 let curr = StackEntry::get_piece_type(mov, board) as usize;
@@ -1207,7 +1201,7 @@ impl Search {
                         to,
                     )]
                 }
-                static_eval + history_score
+                history_score
             };
             sorted_moves.push(pack(value, mov));
         }

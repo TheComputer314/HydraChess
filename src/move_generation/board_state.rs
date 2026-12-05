@@ -37,7 +37,8 @@ pub struct Board {
     pub zobrist_hash: u64,
     zobrist_numbers: ZobristNumbers,
     repetition_table: Vec<u64>,
-    pub nnue: Accumulator,
+    /// [white, black]
+    pub nnue: [Accumulator; 2],
 }
 
 #[derive(Debug, Clone)]
@@ -197,7 +198,7 @@ impl fmt::Display for Board {
     }
 }
 
-type MoveMetadata = (Accumulator, u8, u16, u64, Option<u8>);
+type MoveMetadata = ([Accumulator; 2], u8, u16, u64, Option<u8>);
 
 impl Board {
     pub fn starting() -> Self {
@@ -320,7 +321,9 @@ impl Board {
             zobrist_hash,
             zobrist_numbers,
             repetition_table: Vec::new(),
-            nnue: Accumulator::ZERO,
+            nnue: [Accumulator {
+                vals: [0; nnue::HIDDEN_SIZE],
+            }; 2],
         };
         // Build the accumulator for this position once.
         board.nnue = nnue::network().build(&board);
