@@ -130,7 +130,6 @@ impl Search {
         let elapsed = search_state.timer.elapsed().as_millis() as u64;
         !search_state.stop_signal.load(Relaxed)
             && elapsed < (search_state.time_left_ms / 15 + search_state.increment / 2)
-            && elapsed < 15000
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -215,7 +214,7 @@ impl Search {
                 }
             }
 
-            let mut delta = 20;
+            let mut delta = 30;
             // On shallow depths, use a full window since the previous depth's evaluation is
             // likely to be too unstable
             let (mut alpha, mut beta) = if depth <= 4 {
