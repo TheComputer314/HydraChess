@@ -106,7 +106,6 @@ fastchess \
     -openings file="$OPENINGS_FILE" format=pgn order=random \
     -tb ./versions/Syzygy \
     -tbpieces 5 \
-    -resign movecount=3 score=400 \
     -rounds 40000 -repeat \
     -ratinginterval 5 \
     -sprt elo0=$ELO0 elo1=$ELO1 alpha=$ALPHA beta=$BETA \
