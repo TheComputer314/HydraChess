@@ -326,7 +326,7 @@ impl Board {
             }; 2],
         };
         // Build the accumulator for this position once.
-        board.nnue = nnue::network().build(&board);
+        board.nnue = nnue::NETWORK.build(&board);
         board
     }
 
@@ -749,7 +749,7 @@ impl Board {
             None
         };
 
-        let net = nnue::network();
+        let net = &nnue::NETWORK;
         nnue::sub(
             &mut self.nnue,
             net,
@@ -1124,7 +1124,7 @@ impl Board {
         let start_mask = mov.starting_mask();
         let end_mask = mov.ending_mask();
         let white = self.white & start_mask != 0;
-        let net = nnue::network();
+        let net = &nnue::NETWORK;
         nnue::sub(
             &mut self.nnue,
             net,
@@ -1221,7 +1221,7 @@ impl Board {
         let start_mask = mov.starting_mask();
         let end_mask = mov.ending_mask();
         let white = self.white & start_mask != 0;
-        let net = nnue::network();
+        let net = &nnue::NETWORK;
         nnue::sub(
             &mut self.nnue,
             net,
@@ -1369,7 +1369,7 @@ impl Board {
         self.zobrist_hash ^=
             self.zobrist_numbers.piece_square_hash[mov.ending_index() as usize][!white as usize][5];
 
-        let net = nnue::network();
+        let net = &nnue::NETWORK;
         nnue::sub(
             &mut self.nnue,
             net,
@@ -1827,7 +1827,7 @@ mod tests {
 
     #[test]
     fn test_nnue_accumulator_stays_in_sync() {
-        let net = crate::nnue::network();
+        let net = &crate::nnue::NETWORK;
 
         for fen in [
             // Kiwipete

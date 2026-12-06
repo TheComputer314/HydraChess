@@ -11,7 +11,7 @@ pub const QB: i16 = 64;
 /// Scale to centipawns.
 pub const SCALE: i32 = 200;
 
-static NETWORK: Network = unsafe { std::mem::transmute(*include_bytes!("nnue/quantised.bin")) };
+pub static NETWORK: Network = unsafe { std::mem::transmute(*include_bytes!("nnue/quantised.bin")) };
 
 #[inline]
 pub fn screlu(x: i16) -> i32 {
@@ -107,11 +107,6 @@ impl Network {
 }
 
 #[inline(always)]
-pub fn network() -> &'static Network {
-    &NETWORK
-}
-
-#[inline(always)]
 pub fn feature_index(
     perspective_white: bool,
     piece: usize,
@@ -154,7 +149,7 @@ pub fn sub(
 
 #[inline]
 pub fn evaluate(board: &Board) -> i16 {
-    let net = network();
+    let net = &NETWORK;
 
     let stm_white = board.white_to_move();
     // Side-to-move perspective first, then the opponent's.
