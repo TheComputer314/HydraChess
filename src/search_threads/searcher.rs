@@ -203,7 +203,8 @@ impl Search {
         // Iterative deepening: Information from previous searches can make the next search faster, so searching the
         // same position over and over with increasing depth is faster than doing a fixed depth search
         // Skip the first few depths if the position was already searched and cached to TT
-        let start_depth = tt_result.map_or_else(|| 0, |r| r.depth);
+        let start_depth =
+            (tt_result.map_or_else(|| 0, |r| r.depth) + (search_id % 4) as u8).min(MAX_DEPTH);
         'iterative_deepening: for depth in start_depth..MAX_DEPTH.min(search_state.max_depth) {
             // Sort moves by evaluation from previous search
             if depth > 0 {
@@ -214,7 +215,7 @@ impl Search {
                 }
             }
 
-            let mut delta = 30;
+            let mut delta = 24 + 3 * (search_id % 3) as i16;
             // On shallow depths, use a full window since the previous depth's evaluation is
             // likely to be too unstable
             let (mut alpha, mut beta) = if depth <= 4 {
@@ -548,7 +549,7 @@ impl Search {
             // Razoring: If the eval is *really* bad, just skip and go straight to quiescence search.
             (!mate_finding
                 && all_node
-                && i32::from(static_eval) < i32::from(alpha) - 350 * i32::from(depth))
+                && i32::from(static_eval) < i32::from(alpha) - 341 * i32::from(depth))
         {
             return self.quiescence(
                 board,
@@ -580,7 +581,7 @@ impl Search {
             && !pv_node
             && !in_check
             && depth <= 6
-            && i32::from(static_eval) >= i32::from(beta) + 80 * i32::from(depth)
+            && i32::from(static_eval) >= i32::from(beta) + 79 * i32::from(depth)
         {
             return Some((static_eval, search_ply));
         }
@@ -606,9 +607,9 @@ impl Search {
             // Require at least a couple of non-pawn pieces
             && (board.all_pieces() & !board.kings & !board.pawns).count_ones() > 2
         {
-            let reduction = ((1792
-                + 200 * depth as u32
-                + 477 * (i32::from(static_eval) - i32::from(beta)).clamp(0, 900) as u32 / 128)
+            let reduction = ((1834
+                + 210 * depth as u32
+                + 447 * (i32::from(static_eval) - i32::from(beta)).clamp(0, 900) as u32 / 128)
                 / 1024) as u8;
 
             self.move_stack[search_ply as usize + 1].set_leading_move(&Move::null(), board);
@@ -636,7 +637,7 @@ impl Search {
         // ProbCut
         // If a winning capture exists and a reduced search shows that the capture is very good,
         // then this line is probably too good to be true
-        let prob_cut_beta = beta.saturating_add(200);
+        let prob_cut_beta = beta.saturating_add(194);
         if !in_check
             && !mate_finding
             && depth >= 3
@@ -774,7 +775,7 @@ impl Search {
                     && !move_generation::move_puts_king_in_check(board, &mov)
                     && depth <= 10
                     && i > 0
-                    && i32::from(static_eval) + 80 * i32::from(depth) <= i32::from(alpha)
+                    && i32::from(static_eval) + 81 * i32::from(depth) <= i32::from(alpha)
                 {
                     continue;
                 }
@@ -851,7 +852,7 @@ impl Search {
                         .killer
                         .contains(&Some(mov))
                         || counter_move == Some(mov);
-                    let reduction = ((5.5 * i as f32 / sorted_moves.len() as f32).ceil() as i8
+                    let reduction = ((5.58 * i as f32 / sorted_moves.len() as f32).ceil() as i8
                         - pv_node as i8
                         + !improving as i8
                         - late_but_likely as i8)
@@ -1062,7 +1063,7 @@ impl Search {
                         board.get_piece_at_square(mov.ending_index()).unwrap() as usize
                     };
                     // Delta pruning: If even a generous bonus won't raise alpha, skip
-                    if static_eval + evaluation::piece_value(capture_type) + 200 <= alpha {
+                    if static_eval + evaluation::piece_value(capture_type) + 211 <= alpha {
                         continue;
                     }
                 }
