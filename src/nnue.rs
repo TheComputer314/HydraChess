@@ -5,16 +5,18 @@ use std::arch::x86_64::{
     _mm512_storeu_si512,
 };
 
-pub const HIDDEN_SIZE: usize = 128;
+pub const HIDDEN_SIZE: usize = 512;
 /// Features per perspective: 2 colors * 6 piece types * 64 squares.
 pub const FEATURES: usize = 768;
+/// Output buckets.
+pub const NUM_OUTPUT_BUCKETS: usize = 8;
 
 /// Quantization scale of the feature activations.
 pub const QA: i16 = 255;
 /// Quantization scale of the output layer's weights.
 pub const QB: i16 = 64;
 /// Scale to centipawns.
-pub const SCALE: i32 = 200;
+pub const SCALE: i32 = 400;
 
 pub static NETWORK: Network = unsafe { std::mem::transmute(*include_bytes!("nnue/quantised.bin")) };
 
@@ -57,21 +59,24 @@ impl Accumulator {
 pub struct Network {
     pub feature_weights: [Accumulator; FEATURES],
     pub feature_bias: Accumulator,
-    pub output_weights: [i16; 2 * HIDDEN_SIZE],
-    pub output_bias: i16,
+    pub output_weights: [i16; NUM_OUTPUT_BUCKETS * 2 * HIDDEN_SIZE],
+    pub output_bias: [i16; NUM_OUTPUT_BUCKETS],
 }
 
 impl Network {
     #[inline]
-    pub fn evaluate(&self, us: &Accumulator, them: &Accumulator) -> i32 {
-        let mut output = screlu_dot(&us.vals, &self.output_weights[..HIDDEN_SIZE])
-            + screlu_dot(&them.vals, &self.output_weights[HIDDEN_SIZE..]);
+    pub fn evaluate(&self, us: &Accumulator, them: &Accumulator, bucket: usize) -> i32 {
+        let weights =
+            &self.output_weights[bucket * 2 * HIDDEN_SIZE..(bucket + 1) * 2 * HIDDEN_SIZE];
+
+        let mut output = screlu_dot(&us.vals, &weights[..HIDDEN_SIZE])
+            + screlu_dot(&them.vals, &weights[HIDDEN_SIZE..]);
 
         // Reduce quantization from QA * QA * QB to QA * QB.
         output /= i32::from(QA);
 
         // Add bias.
-        output += i32::from(self.output_bias);
+        output += i32::from(self.output_bias[bucket]);
 
         // Apply eval scale.
         output *= SCALE;
@@ -172,6 +177,16 @@ pub fn sub(
     accs[1].remove_feature(feature_index(false, piece, piece_is_white, square), net);
 }
 
+/// Output bucket key: bullet's `MaterialCount::<NUM_OUTPUT_BUCKETS>`.
+///
+/// Divides the number of non-king pieces into `NUM_OUTPUT_BUCKETS` groups of
+/// `32 / NUM_OUTPUT_BUCKETS`.
+#[inline]
+pub fn output_bucket(board: &Board) -> usize {
+    const DIVISOR: usize = 32usize.div_ceil(NUM_OUTPUT_BUCKETS);
+    (board.all_pieces().count_ones() as usize - 2) / DIVISOR
+}
+
 #[inline]
 pub fn evaluate(board: &Board) -> i16 {
     let net = &NETWORK;
@@ -184,7 +199,7 @@ pub fn evaluate(board: &Board) -> i16 {
         (&board.nnue[1], &board.nnue[0])
     };
 
-    let stm_score = net.evaluate(us, them) as i16;
+    let stm_score = net.evaluate(us, them, output_bucket(board)) as i16;
     if stm_white { stm_score } else { -stm_score }
 }
 
@@ -198,9 +213,13 @@ mod tests {
         let board = Board::starting();
         let accs = NETWORK.build(&board);
 
+        let bucket = output_bucket(&board);
+        let weights =
+            &NETWORK.output_weights[bucket * 2 * HIDDEN_SIZE..(bucket + 1) * 2 * HIDDEN_SIZE];
+
         for (acc, weights) in [
-            (&accs[0], &NETWORK.output_weights[..HIDDEN_SIZE]),
-            (&accs[1], &NETWORK.output_weights[HIDDEN_SIZE..]),
+            (&accs[0], &weights[..HIDDEN_SIZE]),
+            (&accs[1], &weights[HIDDEN_SIZE..]),
         ] {
             let mut expected = 0i32;
             for (&v, &w) in acc.vals.iter().zip(weights) {
