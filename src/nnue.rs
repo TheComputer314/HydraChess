@@ -7,16 +7,16 @@ use std::arch::x86_64::{
 
 pub const HIDDEN_SIZE: usize = 512;
 /// Features per perspective: 2 colors * 6 piece types * 64 squares.
-pub const FEATURES: usize = 768;
+const FEATURES: usize = 768;
 /// Output buckets.
-pub const NUM_OUTPUT_BUCKETS: usize = 16;
+const NUM_OUTPUT_BUCKETS: usize = 16;
 
 /// Quantization scale of the feature activations.
-pub const QA: i16 = 255;
+const QA: i16 = 255;
 /// Quantization scale of the output layer's weights.
-pub const QB: i16 = 64;
+const QB: i16 = 64;
 /// Scale to centipawns.
-pub const SCALE: i32 = 400;
+const SCALE: i32 = 400;
 
 pub static NETWORK: Network = unsafe { std::mem::transmute(*include_bytes!("nnue/quantised.bin")) };
 
@@ -72,16 +72,16 @@ impl Network {
         let mut output = screlu_dot(&us.vals, &weights[..HIDDEN_SIZE])
             + screlu_dot(&them.vals, &weights[HIDDEN_SIZE..]);
 
-        // Reduce quantization from QA * QA * QB to QA * QB.
+        // Reduce quantization from QA * QA * QB to QA * QB
         output /= i32::from(QA);
 
-        // Add bias.
+        // Add bias
         output += i32::from(self.output_bias[bucket]);
 
         // Apply eval scale.
         output *= SCALE;
 
-        // Remove quantisation altogether.
+        // Undo quantization
         output /= i32::from(QA) * i32::from(QB);
 
         output
@@ -100,6 +100,9 @@ impl Network {
     }
 }
 
+/// SCReLu: Squared Clipped Relu
+///
+/// An activation function that clips the input to [0, QA] and then squares it
 #[inline]
 fn screlu_dot(vals: &[i16; HIDDEN_SIZE], weights: &[i16]) -> i32 {
     debug_assert_eq!(HIDDEN_SIZE % 32, 0);
@@ -136,6 +139,7 @@ fn screlu_dot(vals: &[i16; HIDDEN_SIZE], weights: &[i16]) -> i32 {
     }
 }
 
+/// Gets the index of the input feature for the particular piece on the given square
 #[inline(always)]
 pub fn feature_index(
     perspective_white: bool,
@@ -177,10 +181,7 @@ pub fn sub(
     accs[1].remove_feature(feature_index(false, piece, piece_is_white, square), net);
 }
 
-/// Output bucket key: bullet's `MaterialCount::<NUM_OUTPUT_BUCKETS>`.
-///
-/// Divides the number of non-king pieces into `NUM_OUTPUT_BUCKETS` groups of
-/// `32 / NUM_OUTPUT_BUCKETS`.
+/// Gets the index of the output bucket
 #[inline]
 pub fn output_bucket(board: &Board) -> usize {
     const DIVISOR: usize = 32usize.div_ceil(NUM_OUTPUT_BUCKETS);
