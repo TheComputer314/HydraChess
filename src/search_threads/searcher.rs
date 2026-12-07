@@ -766,6 +766,7 @@ impl Search {
             let quiet = !mov.is_capture() && !mov.is_promotion();
 
             if !mate_finding && !in_check && quiet {
+                // Late move pruning
                 if !pv_node && depth <= 8 && quiets_tried >= late_move_limit {
                     continue;
                 }
