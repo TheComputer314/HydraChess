@@ -480,7 +480,11 @@ impl Search {
         if let Some(tt_result) = tt_result {
             tt_move = Some(tt_result.best_move);
             // Don't do TT cutoffs if doing a singular extension scout search
-            if excluded_move.is_none() && tt_result.depth >= depth {
+            // or if the position is close to running out of halfmoves
+            if excluded_move.is_none()
+                && board.get_halfmove_clock() < 90
+                && tt_result.depth >= depth
+            {
                 let non_pv = !pv_node;
                 match tt_result.node_type {
                     1 if non_pv && tt_result.search_score <= alpha => {
