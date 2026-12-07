@@ -404,12 +404,21 @@ impl Board {
         }
     }
 
-    /// Count how many times this position has been seen in the game state.
-    pub fn times_played(&self) -> usize {
-        self.repetition_table
-            .iter()
-            .filter(|&&hash| hash == self.zobrist_hash)
-            .count()
+    /// Whether the current position already occurred earlier in the game or search.
+    pub fn is_repetition(&self) -> bool {
+        let n = self.repetition_table.len();
+        if n == 0 {
+            return false;
+        }
+        let limit = (self.halfmove_clock as usize).min(n - 1);
+        let mut i = 4; // A repetition needs at least 4 plies
+        while i <= limit {
+            if self.repetition_table[n - 1 - i] == self.zobrist_hash {
+                return true;
+            }
+            i += 2;
+        }
+        false
     }
 
     /// Returns if the board has sufficient material to force mate.
@@ -1494,6 +1503,8 @@ impl Board {
         self.zobrist_hash ^= self.zobrist_numbers.white_to_move;
         // Clear en passant flags
         self.flags &= !(0b11111 << 5);
+        // Repetitions can't span a null move
+        self.halfmove_clock = 0;
 
         flags
     }
