@@ -1068,22 +1068,18 @@ impl Search {
                 return None;
             }
 
-            if !in_check {
-                if mov.is_capture() {
-                    let capture_type = if mov.is_en_passant() {
-                        0
-                    } else {
-                        board.get_piece_at_square(mov.ending_index()).unwrap() as usize
-                    };
-                    // Delta pruning: If even a generous bonus won't raise alpha, skip
-                    if static_eval + evaluation::piece_value(capture_type) + 211 <= alpha {
-                        continue;
-                    }
+            if !in_check && mov.is_capture() {
+                let capture_type = if mov.is_en_passant() {
+                    0
+                } else {
+                    board.get_piece_at_square(mov.ending_index()).unwrap() as usize
+                };
+                // Delta pruning: If even a generous bonus won't raise alpha, skip
+                if static_eval + evaluation::piece_value(capture_type) + 211 <= alpha {
+                    continue;
                 }
                 // Do static exchange evaluation
-                let see = evaluation::static_exchange_evaluation(board, &mov);
-                // If it turns out to be bad, don't search it
-                if see < 0 {
+                if evaluation::static_exchange_evaluation(board, &mov) < 0 {
                     continue;
                 }
             }
