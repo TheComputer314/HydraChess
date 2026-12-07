@@ -28,9 +28,11 @@ fn main() {
     let (cmd_tx, cmd_rx) = channel::<EngineCommand>();
     let stop_signal = Arc::new(AtomicBool::new(false));
     let ready_signal = Arc::new(AtomicBool::new(true));
+    let ponder_signal = Arc::new(AtomicBool::new(false));
 
     let stop_signal_clone = stop_signal.clone();
     let ready_signal_clone = ready_signal.clone();
+    let ponder_signal_clone = ponder_signal.clone();
     let main_thread = thread::current();
     let search_thread_handle = thread::spawn(move || {
         search_loop(
@@ -38,6 +40,7 @@ fn main() {
             &Signals {
                 stop_signal: stop_signal_clone,
                 ready_signal: ready_signal_clone,
+                ponder_signal: ponder_signal_clone,
                 main_thread,
             },
         )
@@ -71,6 +74,7 @@ fn main() {
                 )
                 .unwrap();
                 writeln!(out, "option name SyzygyPath type string default <empty>").unwrap();
+                writeln!(out, "option name Ponder type check default false").unwrap();
                 writeln!(out, "uciok").unwrap();
                 out.flush().unwrap();
             }
@@ -91,6 +95,7 @@ fn main() {
             }
             "go" => {
                 stop_signal.store(false, Relaxed);
+                let mut ponder = false;
                 let (
                     white_time_left_ms,
                     white_increment,
@@ -110,6 +115,11 @@ fn main() {
                     loop {
                         if i >= parts.len() {
                             break;
+                        }
+                        if parts[i] == "ponder" {
+                            ponder = true;
+                            i += 1;
+                            continue;
                         }
                         if parts[i] == "depth" {
                             temp_max_depth = parts[i + 1].parse::<u8>().ok();
@@ -145,6 +155,7 @@ fn main() {
                     )
                 };
 
+                ponder_signal.store(ponder, Ordering::Release);
                 cmd_tx
                     .send(EngineCommand::Go {
                         white_time_left_ms,
@@ -181,6 +192,9 @@ fn main() {
             }
             "debug" => {
                 cmd_tx.send(EngineCommand::Debug).unwrap();
+            }
+            "ponderhit" => {
+                ponder_signal.store(false, Ordering::Release);
             }
             "stop" => {
                 stop_signal.store(true, Ordering::Relaxed);

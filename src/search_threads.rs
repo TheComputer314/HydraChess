@@ -14,6 +14,7 @@ use pyrrhic_rs::DtzProbeValue::DtzResult;
 use pyrrhic_rs::Piece::Pawn;
 use pyrrhic_rs::TableBases;
 use pyrrhic_rs::tablebases::WdlProbeResult::*;
+use std::cell::Cell;
 use std::io::Write;
 use std::io::stdout;
 use std::sync::Mutex;
@@ -55,6 +56,7 @@ struct SharedState {
 pub struct Signals {
     pub stop_signal: Arc<AtomicBool>,
     pub ready_signal: Arc<AtomicBool>,
+    pub ponder_signal: Arc<AtomicBool>,
     pub main_thread: thread::Thread,
 }
 
@@ -62,6 +64,7 @@ pub struct SearchThreads {
     shared_state: Arc<SharedState>,
     worker_handles: Vec<thread::JoinHandle<()>>,
     stop_signal: Arc<AtomicBool>,
+    ponder_signal: Arc<AtomicBool>,
     moves_played: u32,
 }
 
@@ -79,6 +82,7 @@ impl SearchThreads {
             shared_state,
             worker_handles: Vec::new(),
             stop_signal: Arc::clone(&signals.stop_signal),
+            ponder_signal: Arc::clone(&signals.ponder_signal),
             moves_played: 0,
         };
 
@@ -158,6 +162,7 @@ impl SearchThreads {
         for i in 0..search_threads {
             let state = Arc::clone(&self.shared_state);
             let stop_signal = Arc::clone(&self.stop_signal);
+            let ponder_signal = Arc::clone(&self.ponder_signal);
             handles.push(thread::spawn(move || {
                 let mut search = Search::new();
                 let mut seen_new_game_generation =
@@ -181,10 +186,13 @@ impl SearchThreads {
                             transposition_table: state.transposition_table.load().as_ref(),
                             tablebase_reader: state.tablebase_reader.load().as_ref(),
                             stop_signal: &stop_signal,
+                            ponder: &ponder_signal,
                             nodes_searched: &state.nodes_searched,
                             time_left_ms: state.time_left.load(Relaxed),
                             increment: state.increment.load(Relaxed),
                             timer: Instant::now(),
+                            clock: Cell::new(Instant::now()),
+                            was_pondering: Cell::new(ponder_signal.load(Relaxed)),
                             max_depth: state.max_depth.load(Relaxed) as u8,
                         },
                         i,
@@ -242,6 +250,21 @@ impl SearchThreads {
     pub fn debug(&self) {
         println!("Board: {}", self.shared_state.root_board.lock().unwrap());
         println!("Moves played: {}", self.moves_played);
+    }
+
+    /// Poll the opponent's best move to our best move from the transposition table
+    fn ponder_move(&self, best_move: &Move) -> Option<Move> {
+        let mut board = self.shared_state.root_board.lock().unwrap();
+        let metadata = board.make_move(best_move);
+        let reply = self
+            .shared_state
+            .transposition_table
+            .load()
+            .get(board.zobrist_hash, 0)
+            .map(|entry| entry.best_move)
+            .filter(|mov| !mov.is_null());
+        board.unmake_move(best_move, metadata);
+        reply
     }
 
     pub fn go(
@@ -342,8 +365,12 @@ impl SearchThreads {
             );
             best_move = best_result.best_move;
         }
+        let ponder = self.ponder_move(&best_move);
         let mut out = stdout().lock();
-        writeln!(out, "bestmove {}", best_move).unwrap();
+        match ponder {
+            Some(reply) => writeln!(out, "bestmove {} ponder {}", best_move, reply).unwrap(),
+            None => writeln!(out, "bestmove {}", best_move).unwrap(),
+        }
         out.flush().unwrap();
         if self
             .shared_state

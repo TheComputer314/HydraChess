@@ -8,6 +8,7 @@ use minstant::Instant;
 use pyrrhic_rs::TableBases;
 use pyrrhic_rs::tablebases::WdlProbeResult::*;
 use rand::seq::SliceRandom;
+use std::cell::Cell;
 use std::cmp::{Reverse, max};
 use std::io::{Write, stdout};
 use std::sync::atomic::Ordering::Relaxed;
@@ -98,11 +99,26 @@ pub struct SearchState<'a> {
     pub transposition_table: &'a TranspositionTable,
     pub tablebase_reader: &'a Option<TableBases<SyzygyReader>>,
     pub stop_signal: &'a AtomicBool,
+    pub ponder: &'a AtomicBool,
     pub nodes_searched: &'a AtomicU64,
     pub time_left_ms: u64,
     pub increment: u64,
     pub timer: Instant,
+    pub clock: Cell<Instant>,
+    /// Whether this search started in ponder mode
+    pub was_pondering: Cell<bool>,
     pub max_depth: u8,
+}
+
+impl SearchState<'_> {
+    #[inline]
+    fn elapsed_ms(&self) -> u64 {
+        if self.was_pondering.get() && !self.ponder.load(Relaxed) {
+            self.clock.set(Instant::now());
+            self.was_pondering.set(false);
+        }
+        self.clock.get().elapsed().as_millis() as u64
+    }
 }
 
 impl Search {
@@ -126,12 +142,17 @@ impl Search {
     }
 
     fn time_ok_hard(search_state: &SearchState) -> bool {
+        if search_state.stop_signal.load(Relaxed) {
+            return false;
+        }
+        // While pondering, never stop thinking
+        if search_state.ponder.load(Relaxed) {
+            return true;
+        }
         if search_state.max_depth < MAX_DEPTH {
             return true;
         }
-        let elapsed = search_state.timer.elapsed().as_millis() as u64;
-        !search_state.stop_signal.load(Relaxed)
-            && elapsed < (search_state.time_left_ms / 15 + search_state.increment / 2)
+        search_state.elapsed_ms() < (search_state.time_left_ms / 15 + search_state.increment / 2)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -391,7 +412,7 @@ impl Search {
                 break 'iterative_deepening;
             }
 
-            if search_state.max_depth == MAX_DEPTH {
+            if search_state.max_depth == MAX_DEPTH && !search_state.ponder.load(Relaxed) {
                 // If the best move stayed the same, we don't need to spend that much more
                 // time on it
                 let mult;
@@ -406,7 +427,7 @@ impl Search {
                 // So progressively shrink the soft time limit as stability increases
                 const MULTIPLIERS: [f64; 7] = [2.0, 1.5, 1.2, 1.0, 0.8, 0.75, 0.5];
                 let time_mult = MULTIPLIERS[stability.min(6) as usize] * mult;
-                if search_state.timer.elapsed().as_millis() as f64
+                if search_state.elapsed_ms() as f64
                     > ((search_state.time_left_ms / 30 + search_state.increment / 2) as f64)
                         * time_mult
                 {
