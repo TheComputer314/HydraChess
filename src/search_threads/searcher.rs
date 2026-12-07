@@ -568,7 +568,7 @@ impl Search {
         let improving = if search_ply < 2 {
             false
         } else {
-            raw_static_eval > self.move_stack[search_ply as usize - 2].static_eval
+            raw_static_eval > self.move_stack[search_ply as usize - 1].static_eval
         };
 
         // Reverse futility pruning: If the static eval is *really* good, just skip searching since
