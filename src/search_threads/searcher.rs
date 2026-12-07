@@ -200,7 +200,7 @@ impl Search {
         let mut stability = 0;
         let mut last_best_move = tt_move.unwrap_or(Move::null());
 
-        let mut mate_finding = is_mate_score(best_score);
+        let mut mate_finding = tt_result.is_some_and(|r| is_mate_score(r.search_score));
 
         // Iterative deepening: Information from previous searches can make the next search faster, so searching the
         // same position over and over with increasing depth is faster than doing a fixed depth search
