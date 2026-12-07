@@ -498,55 +498,72 @@ fn king_danger_mask(
     let mut king_danger_mask: u64 = 0;
     let mut checkers = 0;
     let mut checker_index = 0;
-    for i in BitIter::from(enemy_pieces) {
+    let enemy_pawns = board.pawns & enemy_pieces;
+    for i in BitIter::from(enemy_pawns) {
         let i = i as u8;
-        let mask = 1 << i;
-        if board.pawns & mask != 0 {
-            let mut pawn_danger_mask = 0;
-            let backwards = if white { i - 8 } else { i + 8 };
-            if i % 8 != 0 {
-                pawn_danger_mask |= 1 << (backwards - 1);
-            }
-            if i % 8 != 7 {
-                pawn_danger_mask |= 1 << (backwards + 1);
-            }
-            if king_mask & pawn_danger_mask != 0 {
-                checkers += 1;
-                checker_index = i;
-            }
-            king_danger_mask |= pawn_danger_mask;
-        } else if board.knights & mask != 0 {
-            let possible_knight_moves = move_lookup::possible_knight_moves(i);
-            if king_mask & possible_knight_moves != 0 {
-                checkers += 1;
-                checker_index = i;
-            }
-            king_danger_mask |= possible_knight_moves;
-        } else if board.bishops & mask != 0 {
-            let possible_bishop_moves = move_lookup::possible_bishop_moves(i, blockers);
-            if king_mask & possible_bishop_moves != 0 {
-                checkers += 1;
-                checker_index = i;
-            }
-            king_danger_mask |= possible_bishop_moves;
-        } else if board.rooks & mask != 0 {
-            let possible_rook_moves = move_lookup::possible_rook_moves(i, blockers);
-            if king_mask & possible_rook_moves != 0 {
-                checkers += 1;
-                checker_index = i;
-            }
-            king_danger_mask |= possible_rook_moves;
-        } else if board.queens & mask != 0 {
-            let possible_queen_moves = move_lookup::possible_queen_moves(i, blockers);
-            if king_mask & possible_queen_moves != 0 {
-                checkers += 1;
-                checker_index = i;
-            }
-            king_danger_mask |= possible_queen_moves;
-        } else if board.kings & mask != 0 {
-            // Kings can't attack each other legally, so no need to handle checkers counting for that
-            king_danger_mask |= move_lookup::possible_king_moves(i);
+        let mut pawn_danger_mask = 0;
+        let backwards = if white { i - 8 } else { i + 8 };
+        if i % 8 != 0 {
+            pawn_danger_mask |= 1 << (backwards - 1);
         }
+        if i % 8 != 7 {
+            pawn_danger_mask |= 1 << (backwards + 1);
+        }
+        if king_mask & pawn_danger_mask != 0 {
+            checkers += 1;
+            checker_index = i;
+        }
+        king_danger_mask |= pawn_danger_mask;
+    }
+
+    let enemy_knights = board.knights & enemy_pieces;
+    for i in BitIter::from(enemy_knights) {
+        let i = i as u8;
+        let attacks = move_lookup::possible_knight_moves(i);
+        if king_mask & attacks != 0 {
+            checkers += 1;
+            checker_index = i;
+        }
+        king_danger_mask |= attacks;
+    }
+
+    let enemy_bishops = board.bishops & enemy_pieces;
+    for i in BitIter::from(enemy_bishops) {
+        let i = i as u8;
+        let attacks = move_lookup::possible_bishop_moves(i, blockers);
+        if king_mask & attacks != 0 {
+            checkers += 1;
+            checker_index = i;
+        }
+        king_danger_mask |= attacks;
+    }
+
+    let enemy_rooks = board.rooks & enemy_pieces;
+    for i in BitIter::from(enemy_rooks) {
+        let i = i as u8;
+        let attacks = move_lookup::possible_rook_moves(i, blockers);
+        if king_mask & attacks != 0 {
+            checkers += 1;
+            checker_index = i;
+        }
+        king_danger_mask |= attacks;
+    }
+
+    let enemy_queens = board.queens & enemy_pieces;
+    for i in BitIter::from(enemy_queens) {
+        let i = i as u8;
+        let attacks = move_lookup::possible_queen_moves(i, blockers);
+        if king_mask & attacks != 0 {
+            checkers += 1;
+            checker_index = i;
+        }
+        king_danger_mask |= attacks;
+    }
+
+    let enemy_kings = board.kings & enemy_pieces;
+    for i in BitIter::from(enemy_kings) {
+        // Kings can't attack each other legally, so no need to handle checkers counting for that
+        king_danger_mask |= move_lookup::possible_king_moves(i as u8);
     }
     (king_danger_mask, checkers, checker_index)
 }
