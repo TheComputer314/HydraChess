@@ -11,11 +11,13 @@ use rand::seq::SliceRandom;
 use std::cell::Cell;
 use std::cmp::{Reverse, max};
 use std::io::{Write, stdout};
+use std::ops::{Deref, DerefMut};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub(super) const MAX_DEPTH: u8 = 64;
 pub(super) const MAX_PLIES: u8 = 128;
+const MAX_MOVES: usize = 218;
 
 /// Gravity saturation bounds for the history tables.
 const MAX_BUTTERFLY_HISTORY: i32 = 16_384;
@@ -80,6 +82,31 @@ impl StackEntry {
             self.killer[1] = self.killer[0];
             self.killer[0] = Some(mov);
         }
+    }
+}
+
+struct SortedMoves {
+    moves: [Move; MAX_MOVES],
+    length: usize,
+}
+
+impl SortedMoves {
+    fn as_slice(&self) -> &[Move] {
+        &self.moves[..self.length]
+    }
+}
+
+impl Deref for SortedMoves {
+    type Target = [Move];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl DerefMut for SortedMoves {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.moves[..self.length]
     }
 }
 
@@ -680,7 +707,7 @@ impl Search {
                 search_ply,
             );
 
-            for mov in sorted_moves {
+            for mov in sorted_moves.as_slice().iter().copied() {
                 if excluded_move.is_some_and(|excluded_move| mov == excluded_move) {
                     continue;
                 }
@@ -1098,7 +1125,7 @@ impl Search {
 
         let mut best_move = Move::null();
         let mut best_search_ply = search_ply;
-        for mov in moves {
+        for mov in moves.as_slice().iter().copied() {
             if !Self::time_ok_hard(search_state) {
                 return None;
             }
@@ -1172,31 +1199,31 @@ impl Search {
         killer_moves: [Option<Move>; 2],
         counter_move: Option<Move>,
         search_ply: u8,
-    ) -> Vec<Move> {
+    ) -> SortedMoves {
         // Pack a signed score and move into a single u32 sort key. XOR-ing the
         // sign bit makes unsigned ordering match signed score ordering.
         fn pack(score: i16, mov: &Move) -> u32 {
             (((score as u16) ^ 0x8000) as u32) << 16 | mov.data as u32
         }
-        let mut sorted_moves: Vec<u32> = Vec::with_capacity(moves.length);
+        let mut packed_moves = [0; MAX_MOVES];
         for i in 0..moves.length {
             let mov = &moves[i];
             if let Some(tt_move) = tt_move
                 && tt_move.eq(mov)
             {
                 // Moves previously evaluated to be the best in the TT are placed first
-                sorted_moves.push(pack(i16::MAX, mov));
+                packed_moves[i] = pack(i16::MAX, mov);
                 continue;
             }
             if let Some(killer_index) = killer_moves.iter().position(|k| *k == Some(*mov)) {
                 // Order above normal quiets but below captures. The base must stay above the
                 // largest scaled quiet score (~8192) and below the cheapest capture (~10976).
-                sorted_moves.push(pack(10_000 - killer_index as i16, mov));
+                packed_moves[i] = pack(10_000 - killer_index as i16, mov);
                 continue;
             }
             if counter_move == Some(*mov) {
                 // The quiet move that refuted the opponent's previous move, just below killers
-                sorted_moves.push(pack(9_998, mov));
+                packed_moves[i] = pack(9_998, mov);
                 continue;
             }
             let value = if mov.is_capture() {
@@ -1227,15 +1254,23 @@ impl Search {
                 const QUIET_HISTORY_DIVISOR: i32 = 8;
                 (self.quiet_history(board, mov, search_ply) / QUIET_HISTORY_DIVISOR) as i16
             };
-            sorted_moves.push(pack(value, mov));
+            packed_moves[i] = pack(value, mov);
         }
-        sorted_moves.sort_unstable_by_key(|packed| Reverse(*packed));
-        sorted_moves
-            .iter()
-            .map(|packed| Move {
+        packed_moves[..moves.length].sort_unstable_by_key(|packed| Reverse(*packed));
+        let mut sorted_moves = SortedMoves {
+            moves: [Move::null(); MAX_MOVES],
+            length: moves.length,
+        };
+        for (mov, packed) in sorted_moves
+            .moves
+            .iter_mut()
+            .zip(&packed_moves[..moves.length])
+        {
+            *mov = Move {
                 data: (packed & 0xFFFF) as u16,
-            })
-            .collect()
+            };
+        }
+        sorted_moves
     }
 
     fn quiet_history(&self, board: &Board, mov: &Move, search_ply: u8) -> i32 {
