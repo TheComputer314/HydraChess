@@ -27,12 +27,6 @@ pub fn static_exchange_evaluation(board: &Board, mov: &Move) -> i16 {
             None => 7, // Sentinel for no capture
         }
     };
-    gain[0] = if capture_type == 7 {
-        0
-    } else {
-        PIECE_VALUES[capture_type]
-    };
-
     let mut current_attacker_type =
         board.get_piece_at_square(mov.starting_index()).unwrap() as usize;
     if current_attacker_type == 0 {
@@ -44,6 +38,16 @@ pub fn static_exchange_evaluation(board: &Board, mov: &Move) -> i16 {
             _ => 0,
         };
     }
+    let promotion_gain = if mov.is_promotion() {
+        PIECE_VALUES[current_attacker_type] - PIECE_VALUES[0]
+    } else {
+        0
+    };
+    gain[0] = if capture_type == 7 {
+        promotion_gain
+    } else {
+        PIECE_VALUES[capture_type] + promotion_gain
+    };
 
     // The moving piece leaves its origin, and an en-passant capture also
     // removes the pawn that is not on the destination square.
@@ -165,7 +169,7 @@ fn get_attackers(board: &Board, square: u8, occupied_squares: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use crate::move_generation::Board;
-    use crate::move_generation::mov::Move;
+    use crate::move_generation::mov::{Move, piece_type};
     use crate::search_threads::evaluation::static_exchange_evaluation;
 
     fn see(fen: &str, starting_square: u8, ending_square: u8) -> i16 {
@@ -190,5 +194,26 @@ mod tests {
     fn see_uses_the_correct_pawn_attack_direction() {
         assert_eq!(see("4k3/8/8/3r4/4P3/8/8/4K3 w - - 0 1", 28, 35), 600);
         assert_eq!(see("4k3/8/8/4p3/3R4/8/8/4K3 b - - 0 1", 36, 27), 600);
+    }
+
+    #[test]
+    fn see_includes_promotion_gain() {
+        let board = Board::from_fen("1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1");
+        let queen_promotion = Move::pawn_promotion(48, 57, piece_type::QUEEN, true);
+        assert_eq!(static_exchange_evaluation(&board, &queen_promotion), 1500);
+
+        let quiet_board = Board::from_fen("4k3/P7/8/8/8/8/8/4K3 w - - 0 1");
+        let quiet_promotion = Move::pawn_promotion(48, 56, piece_type::QUEEN, false);
+        assert_eq!(
+            static_exchange_evaluation(&quiet_board, &quiet_promotion),
+            900
+        );
+    }
+
+    #[test]
+    fn see_accounts_for_recapture_of_a_promoted_piece() {
+        let board = Board::from_fen("1rr1k3/P7/8/8/8/8/8/4K3 w - - 0 1");
+        let promotion_capture = Move::pawn_promotion(48, 57, piece_type::QUEEN, true);
+        assert_eq!(static_exchange_evaluation(&board, &promotion_capture), 500);
     }
 }
