@@ -47,6 +47,15 @@ from the [Stockfish HuggingFace dataset](https://huggingface.co/datasets/officia
 The model was trained using [bullet](https://github.com/jw1912/bullet) on the UMass Amherst Unity Cluster, primarily 
 on the cluster's A100 GPUs.
 
+## How to run
+This engine requires a semi-modern x86_64 CPU to run.
+
+More specifically, the required CPU features are:
+- BMI2
+- AVX-512
+
+I don't think the code will even correctly compile without those.
+
 # License
 The core code in the `src` directory is MIT-licensed. You can use it however you want, just credit me if you wanna 
 directly copy something or use it in your own projects.
