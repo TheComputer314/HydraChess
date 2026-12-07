@@ -17,9 +17,9 @@ pub(super) const MAX_DEPTH: u8 = 64;
 pub(super) const MAX_PLIES: u8 = 128;
 
 /// Gravity saturation bounds for the history tables.
-const MAX_BUTTERFLY_HISTORY: i32 = 256;
-const MAX_CONTINUATION_HISTORY: i32 = 512;
-const MAX_CAPTURE_HISTORY: i32 = 768;
+const MAX_BUTTERFLY_HISTORY: i32 = 16_384;
+const MAX_CONTINUATION_HISTORY: i32 = 16_384;
+const MAX_CAPTURE_HISTORY: i32 = 16_384;
 
 const CONT_PIECES: usize = 12;
 const CONT_SQUARES: usize = 64;
@@ -42,11 +42,12 @@ fn continuation_index(
 
 pub struct Search {
     pub(crate) nodes_searched: u64,
-    butterfly_history: Box<[[[i16; 64]; 64]; 2]>,
-    continuation_history: Box<[i16]>,
+    butterfly_history: Box<[[[i32; 64]; 64]; 2]>,
+    continuation_history: Box<[i32]>,
     capture_history: Box<[[[i16; 6]; 64]; 12]>,
     counter_moves: Box<[[Move; 64]; 12]>,
     move_stack: [StackEntry; MAX_PLIES as usize + 1],
+    root_depth: u8,
 }
 
 #[derive(Copy, Clone)]
@@ -109,10 +110,11 @@ impl Search {
         Self {
             nodes_searched: 0,
             butterfly_history: Box::new([[[0; 64]; 64]; 2]),
-            continuation_history: vec![0i16; CONTINUATION_HISTORY_SIZE].into_boxed_slice(),
+            continuation_history: vec![0i32; CONTINUATION_HISTORY_SIZE].into_boxed_slice(),
             capture_history: Box::new([[[0i16; 6]; 64]; 12]),
             counter_moves: Box::new([[Move::null(); 64]; 12]),
             move_stack: [StackEntry::default(); MAX_PLIES as usize + 1],
+            root_depth: 0,
         }
     }
 
@@ -208,6 +210,7 @@ impl Search {
         let start_depth =
             (tt_result.map_or_else(|| 0, |r| r.depth) + (search_id % 4) as u8).min(MAX_DEPTH);
         'iterative_deepening: for depth in start_depth..MAX_DEPTH.min(search_state.max_depth) {
+            self.root_depth = depth;
             // Sort moves by evaluation from previous search
             if depth > 0 {
                 sorted_moves.sort_by_key(|&(_, eval)| Reverse(eval));
@@ -602,23 +605,25 @@ impl Search {
             && !in_check
             && !mate_finding
             && excluded_move.is_none()
-            && i32::from(static_eval) >= i32::from(beta) + 70 * i32::from(depth)
+            // Don't allow two null moves in a row
+            && !self.move_stack[search_ply as usize].mov.is_null()
+            && i32::from(static_eval) >= i32::from(beta)
             && search_ply > 5
             && depth >= 3
             // Require at least a couple of non-pawn pieces
             && (board.all_pieces() & !board.kings & !board.pawns).count_ones() > 2
         {
-            let reduction = ((1834
-                + 210 * depth as u32
-                + 447 * (i32::from(static_eval) - i32::from(beta)).clamp(0, 900) as u32 / 128)
-                / 1024) as u8;
+            let reduction = (3
+                + depth as i32 / 4
+                + ((i32::from(static_eval) - i32::from(beta)) / 200).clamp(0, 3))
+                as u8;
 
             self.move_stack[search_ply as usize + 1].set_leading_move(&Move::null(), board);
             let metadata = board.make_move(&Move::null());
             let result = self.negamax(
                 board,
                 search_state,
-                depth.saturating_sub(reduction),
+                depth.saturating_sub(reduction + 1),
                 search_ply + 1,
                 -beta - 1,
                 -beta,
@@ -799,12 +804,13 @@ impl Search {
             if search_ply > 0
                 && depth >= 5
                 && !mate_finding
+                && (search_ply as i32) < 2 * self.root_depth as i32
                 && let Some(tt_result) = maybe_singular
                 && tt_result.best_move == mov
             {
                 let tt_score = tt_result.search_score;
-                let singular_beta = tt_score - depth as i16 / 2;
-                let singular_depth = depth / 4;
+                let singular_beta = tt_score - 2 * depth as i16;
+                let singular_depth = (depth - 1) / 2;
 
                 // Do a search at this board state but exclude the TT move
                 self.move_stack[search_ply as usize].excluded = Some(mov);
@@ -826,8 +832,8 @@ impl Search {
                 if score < singular_beta {
                     move_extension += 1;
                 }
-                // If this move isn't singular and our margin is better than beta, we already know it's at least
-                // as good as beta
+                // Multi-cut: if this move isn't singular and our margin is better than beta, we already know it's at
+                // least as good as singular_beta.
                 else if singular_beta >= beta {
                     return Some((singular_beta, search_ply));
                 }
@@ -839,6 +845,12 @@ impl Search {
             }
 
             self.move_stack[search_ply as usize + 1].set_leading_move(&mov, board);
+            let reduced = depth > 2 && sorted_moves.len() > 3 && i > 1 && !mov.is_capture();
+            let quiet_history = if quiet && reduced {
+                self.quiet_history(board, &mov, search_ply)
+            } else {
+                0
+            };
             let metadata = board.make_move(&mov);
             let search = if i == 0 || depth < 2 {
                 self.negamax(
@@ -856,7 +868,6 @@ impl Search {
                 )
             } else {
                 let full_depth = max(0, depth as i8 + extensions) as u8;
-                let reduced = depth > 2 && sorted_moves.len() > 3 && i > 1 && !mov.is_capture();
                 let search_depth = if reduced {
                     // A killer or the counter move is worth trying at closer to full depth
                     let late_but_likely = self.move_stack[search_ply as usize]
@@ -866,7 +877,8 @@ impl Search {
                     let reduction = ((5.58 * i as f32 / sorted_moves.len() as f32).ceil() as i8
                         - pv_node as i8
                         + !improving as i8
-                        - late_but_likely as i8)
+                        - late_but_likely as i8
+                        - (quiet_history / 16_384) as i8)
                         .max(0);
                     max(0, depth as i8 + extensions - reduction) as u8
                 } else {
@@ -939,6 +951,8 @@ impl Search {
                 alpha = value;
                 best_move = mov;
                 if alpha >= beta {
+                    let bonus =
+                        (16 * depth as i32 * depth as i32 + 32 * depth as i32).min(1200) as i16;
                     if !mov.is_capture() && !mov.is_promotion() {
                         // If a quiet move is so good it causes a beta cutoff, then it should be given
                         // priority in move ordering
@@ -949,21 +963,21 @@ impl Search {
                             self.counter_moves[prev.piece_type as usize]
                                 [prev.mov.ending_index() as usize] = mov;
                         }
-                        self.update_history(board, &mov, search_ply, (depth * depth) as i16);
+                        self.update_history(board, &mov, search_ply, bonus);
                         // Punish quiet moves that were searched before this new best move
                         for mov in &sorted_moves[0..i] {
                             if !mov.is_capture() && !mov.is_promotion() {
-                                self.update_history(board, mov, search_ply, -(depth as i16));
+                                self.update_history(board, mov, search_ply, -bonus);
                             }
                         }
                     } else if mov.is_capture() {
                         // Likewise, captures that are so good it causes a beta cutoff should be given priority
-                        self.update_capture_history(board, &mov, (depth * depth) as i16);
+                        self.update_capture_history(board, &mov, bonus);
                     }
                     // A cutoff by any move means captures tried before it were worse
                     for earlier in &sorted_moves[0..i] {
                         if earlier.is_capture() {
-                            self.update_capture_history(board, earlier, -(depth as i16));
+                            self.update_capture_history(board, earlier, -bonus);
                         }
                     }
                     break;
@@ -1154,13 +1168,14 @@ impl Search {
                 continue;
             }
             if let Some(killer_index) = killer_moves.iter().position(|k| *k == Some(*mov)) {
-                // Order above normal quiets but below captures
-                sorted_moves.push(pack(7_000 - killer_index as i16, mov));
+                // Order above normal quiets but below captures. The base must stay above the
+                // largest scaled quiet score (~8192) and below the cheapest capture (~10976).
+                sorted_moves.push(pack(10_000 - killer_index as i16, mov));
                 continue;
             }
             if counter_move == Some(*mov) {
                 // The quiet move that refuted the opponent's previous move, just below killers
-                sorted_moves.push(pack(6_998, mov));
+                sorted_moves.push(pack(9_998, mov));
                 continue;
             }
             let value = if mov.is_capture() {
@@ -1187,29 +1202,9 @@ impl Search {
                         + history
                 }
             } else {
-                let mut history_score = self.butterfly_history[board.white_to_move() as usize]
-                    [mov.starting_index() as usize][mov.ending_index() as usize];
-                let curr = StackEntry::get_piece_type(mov, board) as usize;
-                let to = mov.ending_index() as usize;
-                if let Some(h) = self.read_history(search_ply, 1) {
-                    history_score += 2 * self.continuation_history[continuation_index(
-                        0,
-                        h.piece_type as usize,
-                        h.mov.ending_index() as usize,
-                        curr,
-                        to,
-                    )]
-                }
-                if let Some(h) = self.read_history(search_ply, 2) {
-                    history_score += self.continuation_history[continuation_index(
-                        1,
-                        h.piece_type as usize,
-                        h.mov.ending_index() as usize,
-                        curr,
-                        to,
-                    )]
-                }
-                history_score
+                // The history gravity caps are large, so scale it back down to fit below the countermove level
+                const QUIET_HISTORY_DIVISOR: i32 = 8;
+                (self.quiet_history(board, mov, search_ply) / QUIET_HISTORY_DIVISOR) as i16
             };
             sorted_moves.push(pack(value, mov));
         }
@@ -1220,6 +1215,32 @@ impl Search {
                 data: (packed & 0xFFFF) as u16,
             })
             .collect()
+    }
+
+    fn quiet_history(&self, board: &Board, mov: &Move, search_ply: u8) -> i32 {
+        let mut history_score = self.butterfly_history[board.white_to_move() as usize]
+            [mov.starting_index() as usize][mov.ending_index() as usize];
+        let curr = StackEntry::get_piece_type(mov, board) as usize;
+        let to = mov.ending_index() as usize;
+        if let Some(h) = self.read_history(search_ply, 1) {
+            history_score += 2 * self.continuation_history[continuation_index(
+                0,
+                h.piece_type as usize,
+                h.mov.ending_index() as usize,
+                curr,
+                to,
+            )]
+        }
+        if let Some(h) = self.read_history(search_ply, 2) {
+            history_score += self.continuation_history[continuation_index(
+                1,
+                h.piece_type as usize,
+                h.mov.ending_index() as usize,
+                curr,
+                to,
+            )]
+        }
+        history_score
     }
 
     fn counter_move(&self, search_ply: u8) -> Option<Move> {
@@ -1264,8 +1285,8 @@ impl Search {
         let butterfly_score = &mut self.butterfly_history[board.white_to_move() as usize]
             [mov.starting_index() as usize][mov.ending_index() as usize];
         *butterfly_score += (clamped_butterfly
-            - *butterfly_score as i32 * clamped_butterfly.abs() / max_butterfly)
-            .clamp(-max_butterfly, max_butterfly) as i16;
+            - *butterfly_score * clamped_butterfly.abs() / max_butterfly)
+            .clamp(-max_butterfly, max_butterfly);
 
         let max_continuation = MAX_CONTINUATION_HISTORY;
         let piece_type = StackEntry::get_piece_type(mov, board);
@@ -1281,8 +1302,8 @@ impl Search {
                     end_square as usize,
                 )];
                 *entry += (clamped_continuation
-                    - *entry as i32 * clamped_continuation.abs() / max_continuation)
-                    .clamp(-max_continuation, max_continuation) as i16;
+                    - *entry * clamped_continuation.abs() / max_continuation)
+                    .clamp(-max_continuation, max_continuation);
             }
         }
     }
