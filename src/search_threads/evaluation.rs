@@ -24,10 +24,14 @@ pub fn static_exchange_evaluation(board: &Board, mov: &Move) -> i16 {
     } else {
         match board.get_piece_at_square(mov.ending_index()) {
             Some(piece_type) => piece_type as usize,
-            None => return 0,
+            None => 7, // Sentinel for no capture
         }
     };
-    gain[0] = PIECE_VALUES[capture_type];
+    gain[0] = if capture_type == 7 {
+        0
+    } else {
+        PIECE_VALUES[capture_type]
+    };
 
     let mut current_attacker_type =
         board.get_piece_at_square(mov.starting_index()).unwrap() as usize;

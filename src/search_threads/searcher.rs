@@ -779,6 +779,19 @@ impl Search {
                 }
             }
 
+            // SEE pruning: skip moves that SEE determines to be bad
+            if excluded_move.is_none() && !mate_finding && !in_check && depth <= 8 && i > 0 {
+                let see = i32::from(evaluation::static_exchange_evaluation(board, &mov));
+                let threshold = if quiet {
+                    -60 * i32::from(depth)
+                } else {
+                    -25 * i32::from(depth) * i32::from(depth)
+                };
+                if see < threshold {
+                    continue;
+                }
+            }
+
             let mut move_extension = extensions;
 
             // Singular extension
