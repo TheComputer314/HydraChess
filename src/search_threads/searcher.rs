@@ -167,15 +167,17 @@ impl Search {
                 board
             );
         }
-        let color = if board.white_to_move() { 1 } else { -1 };
+
         if legal_moves.length == 1 {
             return SearchResult {
                 depth: 0,
                 best_ply: 0,
-                score: nnue::evaluate(board) * color,
+                score: nnue::evaluate(board),
                 best_move: legal_moves[0],
             };
         }
+
+        let color = if board.white_to_move() { 1 } else { -1 };
 
         let tt_result = search_state.transposition_table.get(board.zobrist_hash, 0);
         let mut tt_move = None;
@@ -505,7 +507,7 @@ impl Search {
                 EntryResult {
                     search_score: score,
                     static_score: tt_result.map_or_else(
-                        || nnue::evaluate(board) * color,
+                        || nnue::evaluate(board),
                         |tt_result| tt_result.static_score,
                     ),
                     depth: u8::MAX,
@@ -527,7 +529,7 @@ impl Search {
         let in_check = moves.check;
 
         let raw_static_eval = tt_result.map_or_else(
-            || nnue::evaluate(board) * color,
+            || nnue::evaluate(board),
             |tt_result| tt_result.static_score,
         );
 
@@ -563,7 +565,6 @@ impl Search {
                 alpha,
                 beta,
                 search_ply + 1,
-                color,
             );
         }
 
@@ -670,7 +671,7 @@ impl Search {
                         .transposition_table
                         .get(board.zobrist_hash, search_ply + 1)
                         .map_or_else(
-                            || nnue::evaluate(board) * color,
+                            || nnue::evaluate(board),
                             |tt_result| tt_result.static_score,
                         ),
                     search_state,
@@ -678,7 +679,6 @@ impl Search {
                     -prob_cut_beta,
                     -prob_cut_beta + 1,
                     search_ply + 1,
-                    -color,
                 );
                 if search.is_none() {
                     board.unmake_move(&mov, metadata);
@@ -994,7 +994,6 @@ impl Search {
         alpha: i16,
         beta: i16,
         search_ply: u8,
-        color: i16,
     ) -> Option<(i16, u8)> {
         if !Self::time_ok_hard(search_state) {
             return None;
@@ -1078,13 +1077,12 @@ impl Search {
             let metadata = board.make_move(&mov);
             let result = self.quiescence(
                 board,
-                nnue::evaluate(board) * -color,
+                nnue::evaluate(board),
                 search_state,
                 move_generation::legal_tactical_moves(board),
                 -beta,
                 -alpha,
                 search_ply + 1,
-                -color,
             );
             board.unmake_move(&mov, metadata);
 

@@ -199,8 +199,7 @@ pub fn evaluate(board: &Board) -> i16 {
         (&board.nnue[1], &board.nnue[0])
     };
 
-    let stm_score = net.evaluate(us, them, output_bucket(board)) as i16;
-    if stm_white { stm_score } else { -stm_score }
+    net.evaluate(us, them, output_bucket(board)) as i16
 }
 
 #[cfg(test)]
