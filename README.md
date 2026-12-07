@@ -44,7 +44,7 @@ In addition, the following techniques are used to make the search stronger:
 This engine uses a NNUE-based evaluation, trained on Leela Chess Zero games downloaded
 from the [Stockfish HuggingFace dataset](https://huggingface.co/datasets/official-stockfish/master-binpacks/tree/main).
 
-The model was trained using [bullet](https://github.com/jw1912/bullet) on the UMass Amherst Unity Cluster, primarilybullet 
+The model was trained using [bullet](https://github.com/jw1912/bullet) on the UMass Amherst Unity Cluster, primarily 
 on the cluster's A100 GPUs.
 
 # License
