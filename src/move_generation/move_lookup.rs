@@ -1,7 +1,7 @@
 use core::arch::x86_64::_pext_u64;
-use std::sync::LazyLock;
-use pyrrhic_rs::{Color, EngineAdapter};
 use pyrrhic_rs::Color::White;
+use pyrrhic_rs::{Color, EngineAdapter};
+use std::sync::LazyLock;
 
 fn get_mask_subsets(blocker: u64) -> Vec<u64> {
     let mut subsets = Vec::new();

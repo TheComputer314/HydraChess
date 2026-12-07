@@ -305,7 +305,10 @@ mod tests {
         }
 
         let filled = table.get_filled();
-        assert!(filled > 0.0 && filled <= 1.0, "hashfull out of range: {filled}");
+        assert!(
+            filled > 0.0 && filled <= 1.0,
+            "hashfull out of range: {filled}"
+        );
     }
 
     #[test]
