@@ -85,7 +85,7 @@ rm -rf "$PROFILE_DIR"
 mkdir -p "$PROFILE_DIR"
 
 echo "=== Building instrumented release binary ==="
-CARGO_INCREMENTAL=0 RUSTFLAGS="-Cprofile-generate=$PROFILE_DIR" \
+CARGO_INCREMENTAL=0 RUSTFLAGS="-C target-cpu=native -Cprofile-generate=$PROFILE_DIR" \
     cargo build --release
 
 if [[ ! -x "$INSTRUMENTED_BIN" ]]; then
@@ -117,7 +117,7 @@ MERGED_PROFILE="$PROFILE_DIR/merged.profdata"
 llvm-profdata merge -output="$MERGED_PROFILE" "${PROFRAW_FILES[@]}"
 
 echo "=== Rebuilding with PGO ==="
-CARGO_INCREMENTAL=0 RUSTFLAGS="-Cprofile-use=$MERGED_PROFILE" \
+CARGO_INCREMENTAL=0 RUSTFLAGS="-C target-cpu=native -Cprofile-use=$MERGED_PROFILE" \
     cargo build --release
 
 if [[ ! -x "$INSTRUMENTED_BIN" ]]; then
