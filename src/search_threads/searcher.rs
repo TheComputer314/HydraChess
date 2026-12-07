@@ -506,10 +506,8 @@ impl Search {
                 board.zobrist_hash,
                 EntryResult {
                     search_score: score,
-                    static_score: tt_result.map_or_else(
-                        || nnue::evaluate(board),
-                        |tt_result| tt_result.static_score,
-                    ),
+                    static_score: tt_result
+                        .map_or_else(|| nnue::evaluate(board), |tt_result| tt_result.static_score),
                     depth: u8::MAX,
                     node_type: 0,
                     best_move: Move::null(),
@@ -528,10 +526,8 @@ impl Search {
         }
         let in_check = moves.check;
 
-        let raw_static_eval = tt_result.map_or_else(
-            || nnue::evaluate(board),
-            |tt_result| tt_result.static_score,
-        );
+        let raw_static_eval =
+            tt_result.map_or_else(|| nnue::evaluate(board), |tt_result| tt_result.static_score);
 
         let mut static_eval = raw_static_eval;
         if let Some(result) = tt_result
@@ -670,10 +666,7 @@ impl Search {
                     search_state
                         .transposition_table
                         .get(board.zobrist_hash, search_ply + 1)
-                        .map_or_else(
-                            || nnue::evaluate(board),
-                            |tt_result| tt_result.static_score,
-                        ),
+                        .map_or_else(|| nnue::evaluate(board), |tt_result| tt_result.static_score),
                     search_state,
                     move_generation::legal_tactical_moves(board),
                     -prob_cut_beta,
@@ -1043,8 +1036,11 @@ impl Search {
             return Some((static_eval, search_ply));
         }
         // Otherwise, no move that could be made should be worse than doing nothing
-        let mut alpha = alpha.max(static_eval);
-        let mut best_value = static_eval;
+        let (mut alpha, mut best_value) = if in_check {
+            (alpha, -i16::MAX)
+        } else {
+            (alpha.max(static_eval), static_eval)
+        };
 
         let moves = self.sort_moves(board, &moves, tt_move, [None; 2], None, 0);
 
