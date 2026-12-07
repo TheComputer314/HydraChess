@@ -9,7 +9,7 @@ pub const HIDDEN_SIZE: usize = 512;
 /// Features per perspective: 2 colors * 6 piece types * 64 squares.
 pub const FEATURES: usize = 768;
 /// Output buckets.
-pub const NUM_OUTPUT_BUCKETS: usize = 8;
+pub const NUM_OUTPUT_BUCKETS: usize = 16;
 
 /// Quantization scale of the feature activations.
 pub const QA: i16 = 255;
