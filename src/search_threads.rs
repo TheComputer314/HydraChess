@@ -39,15 +39,13 @@ struct SharedState {
     start_barrier: Barrier,
     end_barrier: Barrier,
     // Set only by the coordinator when workers must leave for a resize or shutdown.
-    // This is deliberately separate from UCI signals, which are reset asynchronously
-    // by the input thread and can therefore change while a resize is in progress.
     quit: AtomicBool,
     root_board: Mutex<Board>,
     transposition_table: ArcSwap<TranspositionTable>,
     tablebase_reader: ArcSwap<Option<TableBases<SyzygyReader>>>,
     results: Vec<Mutex<SearchResult>>,
     nodes_searched: AtomicU64,
-    // Deepening cap for `go depth`; MAX_DEPTH means unrestricted.
+    // Max depth for searching
     max_depth: AtomicU64,
     // Bumped on ucinewgame
     new_game_generation: AtomicU64,
@@ -383,6 +381,12 @@ impl SearchThreads {
             // before the move is made.
             // TODO: There might be a better way to do this
             self.shared_state.transposition_table.load().new_search();
+            // Clear repetition table
+            self.shared_state
+                .root_board
+                .lock()
+                .unwrap()
+                .clear_repetition_table();
         }
         self.shared_state
             .root_board

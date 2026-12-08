@@ -635,6 +635,9 @@ impl Board {
                 mask(end_square) & self.all_pieces() != 0,
             );
         }
+        if self.move_is_irreversible(&mov) {
+            self.clear_repetition_table();
+        }
         self.make_move(&mov);
     }
 
@@ -650,6 +653,10 @@ impl Board {
         }
 
         false
+    }
+
+    pub fn clear_repetition_table(&mut self) {
+        self.repetition_table.clear();
     }
 
     /// Makes a move on the board state, assuming that the move is legal.
