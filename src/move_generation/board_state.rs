@@ -37,6 +37,7 @@ pub struct Board {
     pub zobrist_hash: u64,
     zobrist_numbers: ZobristNumbers,
     repetition_table: Vec<u64>,
+    repetition_start: usize,
     /// [white, black]
     pub nnue: [Accumulator; 2],
 }
@@ -198,7 +199,7 @@ impl fmt::Display for Board {
     }
 }
 
-type MoveMetadata = ([Accumulator; 2], u8, u16, u64, Option<u8>);
+type MoveMetadata = ([Accumulator; 2], u8, u16, u64, Option<u8>, usize);
 
 impl Board {
     pub fn starting() -> Self {
@@ -321,6 +322,7 @@ impl Board {
             zobrist_hash,
             zobrist_numbers,
             repetition_table: Vec::new(),
+            repetition_start: 0,
             nnue: [Accumulator {
                 vals: [0; nnue::HIDDEN_SIZE],
             }; 2],
@@ -408,6 +410,7 @@ impl Board {
     pub fn times_played(&self) -> usize {
         self.repetition_table
             .iter()
+            .skip(self.repetition_start)
             .filter(|&&hash| hash == self.zobrist_hash)
             .count()
     }
@@ -660,14 +663,17 @@ impl Board {
         let last_halfmove_clock = self.halfmove_clock;
         let last_zobrist_hash = self.zobrist_hash;
         let last_accumulator = self.nnue;
+        let last_repetition_start = self.repetition_start;
         // Handle null moves
         if mov.is_null() {
+            self.repetition_start = self.repetition_table.len();
             return (
                 last_accumulator,
                 last_halfmove_clock,
                 self.make_null_move(),
                 last_zobrist_hash,
                 None,
+                last_repetition_start,
             );
         }
         // Handle special moves
@@ -679,6 +685,7 @@ impl Board {
                     self.make_en_passant(mov),
                     last_zobrist_hash,
                     Some(PAWN),
+                    last_repetition_start,
                 );
             }
             0b0010 => {
@@ -688,6 +695,7 @@ impl Board {
                     self.make_castle(mov),
                     last_zobrist_hash,
                     None,
+                    last_repetition_start,
                 );
             }
             0b0011 => {
@@ -697,6 +705,7 @@ impl Board {
                     self.make_double_pawn_push(mov),
                     last_zobrist_hash,
                     None,
+                    last_repetition_start,
                 );
             }
             _ => {}
@@ -1000,6 +1009,7 @@ impl Board {
             last_flags,
             last_zobrist_hash,
             capture,
+            last_repetition_start,
         )
     }
 
@@ -1007,18 +1017,23 @@ impl Board {
     ///
     /// Takes the last flag and the captured piece type as input.
     pub fn unmake_move(&mut self, mov: &Move, metadata: MoveMetadata) {
-        let (last_accumulator, last_halfmove_clock, last_flags, last_zobrist_hash, capture) =
-            metadata;
+        let (
+            last_accumulator,
+            last_halfmove_clock,
+            last_flags,
+            last_zobrist_hash,
+            capture,
+            last_repetition_start,
+        ) = metadata;
         self.halfmove_clock = last_halfmove_clock;
         self.zobrist_hash = last_zobrist_hash;
         self.flags = last_flags;
         self.nnue = last_accumulator;
+        self.repetition_start = last_repetition_start;
         // Handle null moves
         if mov.is_null() {
             return;
         }
-        // Pop after handling null moves, since a null move doesn't push anything
-        self.repetition_table.pop();
         // Handle special moves
         match mov.flags() {
             0b0001 => return self.unmake_en_passant(mov),
@@ -1027,6 +1042,7 @@ impl Board {
             _ => {}
         }
 
+        self.repetition_table.pop();
         let start_mask = mov.starting_mask();
         let end_mask = mov.ending_mask();
 
