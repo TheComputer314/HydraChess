@@ -4,7 +4,7 @@
 #SBATCH -N 1
 #SBATCH --mem=10G
 #SBATCH -p cpu
-#SBATCH --constraint="x86_64_v3|x86_64_v4"
+#SBATCH --constraint="x86_64_v4"
 #SBATCH --mail-type=ALL
 #SBATCH -t 08:00:00
 #SBATCH -o slurm-sprt.out
