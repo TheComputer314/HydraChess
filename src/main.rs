@@ -187,7 +187,7 @@ fn main() {
                         ready_signal.store(false, Ordering::Release);
                         cmd_tx.send(EngineCommand::SetTablebasePath(path)).unwrap();
                     }
-                    _ => println!("Unknown option"),
+                    _ => {},
                 }
             }
             "debug" => {
