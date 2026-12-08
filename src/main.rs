@@ -59,7 +59,7 @@ fn main() {
         match command {
             "uci" => {
                 let mut out = stdout.lock();
-                writeln!(out, "id name HydraChessV18").unwrap();
+                writeln!(out, "id name HydraChessV19").unwrap();
                 writeln!(out, "id author Hydra").unwrap();
                 writeln!(
                     out,
