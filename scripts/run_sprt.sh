@@ -1,12 +1,12 @@
 #!/bin/bash
-#SBATCH -c 32
+#SBATCH -c 20
 #SBATCH --ntasks 1
 #SBATCH -N 1
 #SBATCH --mem=10G
 #SBATCH -p cpu
 #SBATCH --constraint="x86_64_v3|x86_64_v4"
 #SBATCH --mail-type=ALL
-#SBATCH -t 01:00:00
+#SBATCH -t 04:00:00
 #SBATCH -o slurm-sprt.out
 
 set -euo pipefail
