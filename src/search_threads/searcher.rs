@@ -467,6 +467,10 @@ impl Search {
             }
         }
 
+        if best_score == -i16::MAX {
+            best_score = 0;
+        }
+
         // self.count_nodes only adds to the global total mod 2047, so the remainder is added after the search
         search_state
             .nodes_searched
