@@ -5,11 +5,32 @@ use std::arch::x86_64::{
     _mm512_storeu_si512,
 };
 
-pub const HIDDEN_SIZE: usize = 512;
+pub const HIDDEN_SIZE: usize = 1024;
 /// Features per perspective: 2 colors * 6 piece types * 64 squares.
 const FEATURES: usize = 768;
 /// Output buckets.
-const NUM_OUTPUT_BUCKETS: usize = 16;
+const NUM_OUTPUT_BUCKETS: usize = 30;
+
+/// Maps full files to a horizontally mirrored subset.
+const FILE_MIRROR: [usize; 8] = [0, 1, 2, 3, 3, 2, 1, 0];
+
+/// Number of input buckets.
+const NUM_INPUT_BUCKETS: usize = 32;
+
+/// Input buckets, based on where the king is.
+///
+/// Horizontally mirrored.
+#[rustfmt::skip]
+const KING_BUCKETS: [u8; 32] = [
+     0,  1,  2,  3,
+     4,  5,  6,  7,
+     8,  9, 10, 11, 
+    12, 13, 14, 15,
+    16, 17, 18, 19, 
+    20, 21, 22, 23,
+    24, 25, 26, 27, 
+    28, 29, 30, 31,
+];
 
 /// Quantization scale of the feature activations.
 const QA: i16 = 255;
@@ -57,7 +78,7 @@ impl Accumulator {
 
 #[repr(C)]
 pub struct Network {
-    pub feature_weights: [Accumulator; FEATURES],
+    pub feature_weights: [Accumulator; FEATURES * NUM_INPUT_BUCKETS],
     pub feature_bias: Accumulator,
     pub output_weights: [i16; NUM_OUTPUT_BUCKETS * 2 * HIDDEN_SIZE],
     pub output_bias: [i16; NUM_OUTPUT_BUCKETS],
@@ -89,12 +110,22 @@ impl Network {
 
     pub fn build(&self, board: &Board) -> [Accumulator; 2] {
         let mut accs = [Accumulator::new(self); 2];
+        let white_king_sq = (board.kings & board.white).trailing_zeros() as usize;
+        let black_king_sq = (board.kings & board.black).trailing_zeros() as usize;
         for square in 0..64usize {
             let Some(piece) = board.get_piece_at_square(square as u8) else {
                 continue;
             };
             let piece_is_white = board.white & (1u64 << square) != 0;
-            add(&mut accs, self, piece as usize, piece_is_white, square);
+            add(
+                &mut accs,
+                self,
+                white_king_sq,
+                black_king_sq,
+                piece as usize,
+                piece_is_white,
+                square,
+            );
         }
         accs
     }
@@ -139,14 +170,20 @@ fn screlu_dot(vals: &[i16; HIDDEN_SIZE], weights: &[i16]) -> i32 {
     }
 }
 
-/// Gets the index of the input feature for the particular piece on the given square
+/// Gets the index of the input feature for a piece on `square`, from the
+/// perspective whose own king is on `king_sq`.
 #[inline(always)]
 pub fn feature_index(
     perspective_white: bool,
     piece: usize,
     piece_is_white: bool,
     square: usize,
+    king_sq: usize,
 ) -> usize {
+    // King bucket, using the horizontally mirrored layout.
+    let bucket = KING_BUCKETS[(king_sq / 8) * 4 + FILE_MIRROR[king_sq % 8]] as usize;
+    // Mirror the board horizontally when the king is on the e-h half.
+    let flip = if king_sq % 8 > 3 { 7 } else { 0 };
     // Flip the rank (xor 56) on black
     let square = if perspective_white {
         square
@@ -154,31 +191,47 @@ pub fn feature_index(
         square ^ 56
     };
     let relative_color = usize::from(piece_is_white != perspective_white);
-    relative_color * 384 + piece * 64 + square
+    bucket * FEATURES + ((relative_color * 384 + piece * 64 + square) ^ flip)
 }
 
 #[inline(always)]
 pub fn add(
     accs: &mut [Accumulator; 2],
     net: &Network,
+    white_king_sq: usize,
+    black_king_sq: usize,
     piece: usize,
     piece_is_white: bool,
     square: usize,
 ) {
-    accs[0].add_feature(feature_index(true, piece, piece_is_white, square), net);
-    accs[1].add_feature(feature_index(false, piece, piece_is_white, square), net);
+    accs[0].add_feature(
+        feature_index(true, piece, piece_is_white, square, white_king_sq),
+        net,
+    );
+    accs[1].add_feature(
+        feature_index(false, piece, piece_is_white, square, black_king_sq),
+        net,
+    );
 }
 
 #[inline(always)]
 pub fn sub(
     accs: &mut [Accumulator; 2],
     net: &Network,
+    white_king_sq: usize,
+    black_king_sq: usize,
     piece: usize,
     piece_is_white: bool,
     square: usize,
 ) {
-    accs[0].remove_feature(feature_index(true, piece, piece_is_white, square), net);
-    accs[1].remove_feature(feature_index(false, piece, piece_is_white, square), net);
+    accs[0].remove_feature(
+        feature_index(true, piece, piece_is_white, square, white_king_sq),
+        net,
+    );
+    accs[1].remove_feature(
+        feature_index(false, piece, piece_is_white, square, black_king_sq),
+        net,
+    );
 }
 
 /// Gets the index of the output bucket

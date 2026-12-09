@@ -620,13 +620,13 @@ mod tests {
 
     #[test]
     fn test_bishop_pin() {
-        let board = Board::from_fen("7b/8/8/8/8/8/1B6/K7 w - - 0 1");
+        let board = Board::from_fen("3k3b/8/8/8/8/8/1B6/K7 w - - 0 1");
         let moves = legal_moves(&board);
         assert_eq!(moves.length, 8);
-        let board = Board::from_fen("8/8/8/8/8/8/KB5r/8 w - - 0 1");
+        let board = Board::from_fen("3k4/8/8/8/8/8/KB5r/8 w - - 0 1");
         let moves = legal_moves(&board);
         assert_eq!(moves.length, 4);
-        let board = Board::from_fen("8/8/8/8/8/8/KB2b2r/8 w - - 0 1");
+        let board = Board::from_fen("3k4/8/8/8/8/8/KB2b2r/8 w - - 0 1");
         let moves = legal_moves(&board);
         assert_eq!(moves.length, 13);
         let board = Board::from_fen("8/8/8/5k2/8/8/KB2B2r/8 w - - 0 1");
@@ -636,10 +636,10 @@ mod tests {
 
     #[test]
     fn test_pawn_pin() {
-        let board = Board::from_fen("8/8/8/8/8/8/K1P1r3/8 w - - 0 1");
+        let board = Board::from_fen("3k4/8/8/8/8/8/K1P1r3/8 w - - 0 1");
         let moves = legal_moves(&board);
         assert_eq!(moves.length, 5);
-        let board = Board::from_fen("8/8/8/8/8/K3r3/2P5/8 w - - 0 1");
+        let board = Board::from_fen("k7/8/8/8/8/K3r3/2P5/8 w - - 0 1");
         let moves = legal_moves(&board);
         assert_eq!(moves.length, 5);
         let board = Board::from_fen("7k/8/7r/K3pP1r/7r/8/8/8 w - - 0 2");

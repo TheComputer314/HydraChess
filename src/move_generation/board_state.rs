@@ -3,6 +3,7 @@ use super::mov::piece_type::*;
 use super::mov::squares::*;
 use crate::move_generation::move_lookup::SyzygyReader;
 use crate::nnue::{self, Accumulator};
+use bit_iter::BitIter;
 use pyrrhic_rs::{DtzProbeResult, TBError, TableBases, WdlProbeResult};
 use std::fmt;
 use std::fmt::Debug;
@@ -367,6 +368,38 @@ impl Board {
         self.white | self.black
     }
 
+    /// Rebuilds the side's NNUE accumulator from scratch.
+    ///
+    /// Since king moves change the input bucket, the weights and biases of non-king moves
+    /// cannot be reused.
+    fn refresh_accumulator(&mut self, perspective_white: bool) {
+        let net = &nnue::NETWORK;
+        let white_king_sq = (self.kings & self.white).trailing_zeros() as usize;
+        let black_king_sq = (self.kings & self.black).trailing_zeros() as usize;
+        let king_sq = if perspective_white {
+            white_king_sq
+        } else {
+            black_king_sq
+        };
+
+        let mut acc = Accumulator::new(net);
+        for square in BitIter::from(self.all_pieces()) {
+            let piece = self.get_piece_at_square(square as u8).unwrap();
+            let piece_is_white = self.white & (1u64 << square) != 0;
+            acc.add_feature(
+                nnue::feature_index(
+                    perspective_white,
+                    piece as usize,
+                    piece_is_white,
+                    square,
+                    king_sq,
+                ),
+                net,
+            );
+        }
+        self.nnue[!perspective_white as usize] = acc;
+    }
+
     pub fn get_halfmove_clock(&self) -> u8 {
         self.halfmove_clock
     }
@@ -681,62 +714,53 @@ impl Board {
     /// Makes a move on the board state, assuming that the move is legal.
     ///
     /// Returns a tuple of:
+    /// - The NNUE accumulator state
     /// - The last halfmove clock
     /// - The last flags
     /// - The last Zobrist hash
     /// - The captured piece type, if any
+    /// - The start index for the repetition table
     pub fn make_move(&mut self, mov: &Move) -> MoveMetadata {
         let last_halfmove_clock = self.halfmove_clock;
         let last_zobrist_hash = self.zobrist_hash;
         let last_accumulator = self.nnue;
         let last_repetition_start = self.repetition_start;
-        // Handle null moves
-        if mov.is_null() {
+
+        // Input bucketing makes every feature index depend on the king square,
+        // so a king move is a full refresh of that perspective
+        let king_moved = !mov.is_null() && mov.starting_mask() & self.kings != 0;
+        let mover_is_white = mov.starting_mask() & self.white != 0;
+
+        let (last_flags, capture) = if mov.is_null() {
             self.repetition_start = self.repetition_table.len();
-            return (
-                last_accumulator,
-                last_halfmove_clock,
-                self.make_null_move(),
-                last_zobrist_hash,
-                None,
-                last_repetition_start,
-            );
-        }
-        // Handle special moves
-        match mov.flags() {
-            0b0001 => {
-                return (
-                    last_accumulator,
-                    last_halfmove_clock,
-                    self.make_en_passant(mov),
-                    last_zobrist_hash,
-                    Some(PAWN),
-                    last_repetition_start,
-                );
+            (self.make_null_move(), None)
+        } else {
+            match mov.flags() {
+                0b0001 => (self.make_en_passant(mov), Some(PAWN)),
+                0b0010 => (self.make_castle(mov), None),
+                0b0011 => (self.make_double_pawn_push(mov), None),
+                _ => self.make_normal_move(mov),
             }
-            0b0010 => {
-                return (
-                    last_accumulator,
-                    last_halfmove_clock,
-                    self.make_castle(mov),
-                    last_zobrist_hash,
-                    None,
-                    last_repetition_start,
-                );
-            }
-            0b0011 => {
-                return (
-                    last_accumulator,
-                    last_halfmove_clock,
-                    self.make_double_pawn_push(mov),
-                    last_zobrist_hash,
-                    None,
-                    last_repetition_start,
-                );
-            }
-            _ => {}
         };
 
+        if king_moved {
+            self.refresh_accumulator(mover_is_white);
+        }
+
+        (
+            last_accumulator,
+            last_halfmove_clock,
+            last_flags,
+            last_zobrist_hash,
+            capture,
+            last_repetition_start,
+        )
+    }
+
+    /// Makes a quiet or capturing move, assuming that the move is legal.
+    ///
+    /// Returns the pre-move flags and the captured piece type, if any.
+    fn make_normal_move(&mut self, mov: &Move) -> (u16, Option<u8>) {
         let last_flags = self.flags;
         let start_mask = mov.starting_mask();
         let end_mask = mov.ending_mask();
@@ -785,9 +809,13 @@ impl Board {
         };
 
         let net = &nnue::NETWORK;
+        let white_king_sq = (self.kings & self.white).trailing_zeros() as usize;
+        let black_king_sq = (self.kings & self.black).trailing_zeros() as usize;
         nnue::sub(
             &mut self.nnue,
             net,
+            white_king_sq,
+            black_king_sq,
             moved_piece as usize,
             white,
             mov.starting_index() as usize,
@@ -803,6 +831,8 @@ impl Board {
         nnue::add(
             &mut self.nnue,
             net,
+            white_king_sq,
+            black_king_sq,
             end_piece as usize,
             white,
             mov.ending_index() as usize,
@@ -811,6 +841,8 @@ impl Board {
             nnue::sub(
                 &mut self.nnue,
                 net,
+                white_king_sq,
+                black_king_sq,
                 capture as usize,
                 !white,
                 mov.ending_index() as usize,
@@ -1030,14 +1062,7 @@ impl Board {
         );
 
         self.repetition_table.push(self.zobrist_hash);
-        (
-            last_accumulator,
-            last_halfmove_clock,
-            last_flags,
-            last_zobrist_hash,
-            capture,
-            last_repetition_start,
-        )
+        (last_flags, capture)
     }
 
     /// Unmakes a move on the board state.
@@ -1168,9 +1193,13 @@ impl Board {
         let end_mask = mov.ending_mask();
         let white = self.white & start_mask != 0;
         let net = &nnue::NETWORK;
+        let white_king_sq = (self.kings & self.white).trailing_zeros() as usize;
+        let black_king_sq = (self.kings & self.black).trailing_zeros() as usize;
         nnue::sub(
             &mut self.nnue,
             net,
+            white_king_sq,
+            black_king_sq,
             PAWN as usize,
             white,
             mov.starting_index() as usize,
@@ -1178,6 +1207,8 @@ impl Board {
         nnue::add(
             &mut self.nnue,
             net,
+            white_king_sq,
+            black_king_sq,
             PAWN as usize,
             white,
             mov.ending_index() as usize,
@@ -1265,9 +1296,13 @@ impl Board {
         let end_mask = mov.ending_mask();
         let white = self.white & start_mask != 0;
         let net = &nnue::NETWORK;
+        let white_king_sq = (self.kings & self.white).trailing_zeros() as usize;
+        let black_king_sq = (self.kings & self.black).trailing_zeros() as usize;
         nnue::sub(
             &mut self.nnue,
             net,
+            white_king_sq,
+            black_king_sq,
             PAWN as usize,
             white,
             mov.starting_index() as usize,
@@ -1275,6 +1310,8 @@ impl Board {
         nnue::add(
             &mut self.nnue,
             net,
+            white_king_sq,
+            black_king_sq,
             PAWN as usize,
             white,
             mov.ending_index() as usize,
@@ -1282,6 +1319,8 @@ impl Board {
         nnue::sub(
             &mut self.nnue,
             net,
+            white_king_sq,
+            black_king_sq,
             PAWN as usize,
             !white,
             if white {
@@ -1413,9 +1452,13 @@ impl Board {
             self.zobrist_numbers.piece_square_hash[mov.ending_index() as usize][!white as usize][5];
 
         let net = &nnue::NETWORK;
+        let white_king_sq = (self.kings & self.white).trailing_zeros() as usize;
+        let black_king_sq = (self.kings & self.black).trailing_zeros() as usize;
         nnue::sub(
             &mut self.nnue,
             net,
+            white_king_sq,
+            black_king_sq,
             KING as usize,
             white,
             mov.starting_index() as usize,
@@ -1423,6 +1466,8 @@ impl Board {
         nnue::add(
             &mut self.nnue,
             net,
+            white_king_sq,
+            black_king_sq,
             KING as usize,
             white,
             mov.ending_index() as usize,
@@ -1430,11 +1475,21 @@ impl Board {
         nnue::sub(
             &mut self.nnue,
             net,
+            white_king_sq,
+            black_king_sq,
             ROOK as usize,
             white,
             rook_start as usize,
         );
-        nnue::add(&mut self.nnue, net, ROOK as usize, white, rook_end as usize);
+        nnue::add(
+            &mut self.nnue,
+            net,
+            white_king_sq,
+            black_king_sq,
+            ROOK as usize,
+            white,
+            rook_end as usize,
+        );
 
         let rook_start_mask = mask(rook_start);
         let rook_end_mask = mask(rook_end);
