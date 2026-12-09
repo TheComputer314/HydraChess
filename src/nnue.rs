@@ -15,7 +15,7 @@ const NUM_OUTPUT_BUCKETS: usize = 30;
 const FILE_MIRROR: [usize; 8] = [0, 1, 2, 3, 3, 2, 1, 0];
 
 /// Number of input buckets.
-const NUM_INPUT_BUCKETS: usize = 32;
+const NUM_INPUT_BUCKETS: usize = 20;
 
 /// Input buckets, based on where the king is.
 ///
@@ -23,13 +23,13 @@ const NUM_INPUT_BUCKETS: usize = 32;
 #[rustfmt::skip]
 const KING_BUCKETS: [u8; 32] = [
      0,  1,  2,  3,
-     4,  5,  6,  7,
-     8,  9, 10, 11, 
-    12, 13, 14, 15,
-    16, 17, 18, 19, 
-    20, 21, 22, 23,
-    24, 25, 26, 27, 
-    28, 29, 30, 31,
+     1,  4,  5,  6,
+     2,  5,  7,  8, 
+     3,  6,  8,  9,
+    13, 16, 18, 19,
+    12, 15, 17, 18,
+    11, 14, 15, 16,
+    10, 11, 12, 13
 ];
 
 /// Quantization scale of the feature activations.
