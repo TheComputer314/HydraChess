@@ -406,13 +406,31 @@ impl Board {
         }
     }
 
-    /// Count how many times this position has been seen in the game state.
-    pub fn times_played(&self) -> usize {
-        self.repetition_table
+    /// Whether the current position is a draw by repetition.
+    ///
+    /// If the repetitions happen during search, this checks for two-fold repetition to avoid/seek drawing in search.
+    /// If the repetitions happened previously in the game and not during this current search,
+    /// this is a 3-fold repetition handler.
+    pub fn is_repetition(&self, search_ply: u8) -> bool {
+        let mut repetitions = 0;
+        for (i, hash) in self.repetition_table[self.repetition_start..]
             .iter()
-            .skip(self.repetition_start)
-            .filter(|&&hash| hash == self.zobrist_hash)
-            .count()
+            .rev()
+            .enumerate()
+            .skip(4)
+            .step_by(2)
+        {
+            if *hash == self.zobrist_hash {
+                // If we've found one repetition after the root, (aka the repetition was found before the root board
+                // was encountered) then it's a twofold repetition
+                if i <= search_ply as usize {
+                    return true;
+                }
+                repetitions += 1;
+            }
+        }
+        // If there's two or more repetitions before or at the root, this is a draw.
+        repetitions >= 2
     }
 
     /// Returns if the board has sufficient material to force mate.
@@ -657,6 +675,7 @@ impl Board {
 
     pub fn clear_repetition_table(&mut self) {
         self.repetition_table.clear();
+        self.repetition_start = 0;
     }
 
     /// Makes a move on the board state, assuming that the move is legal.
@@ -801,6 +820,7 @@ impl Board {
         // If a piece was captured or if the piece to move is a pawn, reset the halfmove clock
         if capture.is_some() || moved_piece == PAWN {
             self.halfmove_clock = 0;
+            self.repetition_start = self.repetition_table.len();
         } else {
             // Otherwise, increment it
             self.halfmove_clock = self.halfmove_clock.saturating_add(1);
@@ -1846,6 +1866,62 @@ mod tests {
         // Test unmake black queenside castle
         board.unmake_move(&mov, metadata);
         assert_eq!(board, start_board);
+    }
+
+    #[test]
+    fn test_repetition_at_root() {
+        let mut board =
+            Board::from_fen("2r1r1k1/2q2pp1/7p/1Q6/4N3/1P1p2PP/P1b1nPBK/4RR2 w - - 0 29");
+        // Sequence of moves that make a threefold repetition
+        for m in "e4d2 c7c3 d2e4 c3d4 e4d2 d4c3 d2e4 c3c7 e4d2 c7c3".split_whitespace() {
+            board.move_from_uci_lan(m);
+        }
+        assert!(board.is_repetition(0));
+    }
+
+    #[test]
+    fn test_game_repetition_search() {
+        let mut board =
+            Board::from_fen("2r1r1k1/2q2pp1/7p/1Q6/4N3/1P1p2PP/P1b1nPBK/4RR2 w - - 0 29");
+        // Twofold repetition
+        for m in "e4d2 c7c3 d2e4 c3d4 e4d2".split_whitespace() {
+            board.move_from_uci_lan(m);
+        }
+        let search = ["d4c3", "d2e4", "c3d4", "e4d2", "d4c3"];
+        let results: Vec<bool> = search
+            .iter()
+            .enumerate()
+            .map(|(ply, m)| {
+                board.move_from_uci_lan(m);
+                board.is_repetition(ply as u8)
+            })
+            .collect();
+        // The position only becomes a draw when the repetition inside the search completes.
+        assert_eq!(results, vec![false, false, false, false, true]);
+    }
+
+    #[test]
+    fn test_is_repetition() {
+        // Search root
+        let mut board = Board::starting();
+        for m in "g1f3 g8f6".split_whitespace() {
+            board.move_from_uci_lan(m);
+        }
+        let root_hash = board.zobrist_hash;
+
+        // One repetition of the root, not yet a draw.
+        for m in "f3g1 f6g8 g1f3 g8f6".split_whitespace() {
+            board.move_from_uci_lan(m);
+        }
+        assert_eq!(board.zobrist_hash, root_hash);
+        assert!(!board.is_repetition(3));
+
+        // A second repetition of the root.
+        for m in "f3g1 f6g8 g1f3 g8f6".split_whitespace() {
+            board.move_from_uci_lan(m);
+        }
+        assert_eq!(board.zobrist_hash, root_hash);
+        assert!(board.is_repetition(7));
     }
 
     #[test]
