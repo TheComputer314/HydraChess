@@ -9,7 +9,7 @@ pub const HIDDEN_SIZE: usize = 1024;
 /// Features per perspective: 2 colors * 6 piece types * 64 squares.
 const FEATURES: usize = 768;
 /// Output buckets.
-const NUM_OUTPUT_BUCKETS: usize = 30;
+const NUM_OUTPUT_BUCKETS: usize = 16;
 
 /// Maps full files to a horizontally mirrored subset.
 const FILE_MIRROR: [usize; 8] = [0, 1, 2, 3, 3, 2, 1, 0];
@@ -180,16 +180,16 @@ pub fn feature_index(
     square: usize,
     king_sq: usize,
 ) -> usize {
+    // Flip the rank (xor 56) on black
+    let (square, king_sq) = if perspective_white {
+        (square, king_sq)
+    } else {
+        (square ^ 56, king_sq ^ 56)
+    };
     // King bucket, using the horizontally mirrored layout.
     let bucket = KING_BUCKETS[(king_sq / 8) * 4 + FILE_MIRROR[king_sq % 8]] as usize;
     // Mirror the board horizontally when the king is on the e-h half.
     let flip = if king_sq % 8 > 3 { 7 } else { 0 };
-    // Flip the rank (xor 56) on black
-    let square = if perspective_white {
-        square
-    } else {
-        square ^ 56
-    };
     let relative_color = usize::from(piece_is_white != perspective_white);
     bucket * FEATURES + ((relative_color * 384 + piece * 64 + square) ^ flip)
 }
