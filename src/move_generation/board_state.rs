@@ -7,6 +7,9 @@ use bit_iter::BitIter;
 use pyrrhic_rs::{DtzProbeResult, TBError, TableBases, WdlProbeResult};
 use std::fmt;
 use std::fmt::Debug;
+use std::sync::LazyLock;
+
+static ZOBRIST_NUMBERS: LazyLock<ZobristNumbers> = LazyLock::new(ZobristNumbers::new);
 
 /// Represents the state of a chess board.
 ///
@@ -36,7 +39,6 @@ pub struct Board {
     /// - 1 bit: En passant target rank (white = 1)
     flags: u16,
     pub zobrist_hash: u64,
-    zobrist_numbers: ZobristNumbers,
     repetition_table: Vec<u64>,
     repetition_start: usize,
     /// [white, black]
@@ -216,7 +218,7 @@ impl Board {
         let halfmove_clock = substrings.next().unwrap().parse::<u8>().unwrap();
         // Fullmove clock is disregarded
 
-        let zobrist_numbers = ZobristNumbers::new();
+        let zobrist_numbers = &ZOBRIST_NUMBERS;
         // Load pieces into bitboards
         let mut rank = 7; // Start at the 8th rank
         let mut file = 0; // Start at the A-file
@@ -321,7 +323,6 @@ impl Board {
             halfmove_clock,
             flags,
             zobrist_hash,
-            zobrist_numbers,
             repetition_table: Vec::new(),
             repetition_start: 0,
             nnue: [Accumulator {
@@ -862,27 +863,27 @@ impl Board {
         match &capture {
             Some(PAWN) => {
                 self.pawns &= !end_mask;
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
                     [mov.ending_index() as usize][if white { 1 } else { 0 }][0];
             }
             Some(KNIGHT) => {
                 self.knights &= !end_mask;
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
                     [mov.ending_index() as usize][if white { 1 } else { 0 }][1];
             }
             Some(BISHOP) => {
                 self.bishops &= !end_mask;
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
                     [mov.ending_index() as usize][if white { 1 } else { 0 }][2];
             }
             Some(ROOK) => {
                 self.rooks &= !end_mask;
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
                     [mov.ending_index() as usize][if white { 1 } else { 0 }][3];
             }
             Some(QUEEN) => {
                 self.queens &= !end_mask;
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
                     [mov.ending_index() as usize][if white { 1 } else { 0 }][4];
             }
             Some(KING) => panic!("King capture??????"),
@@ -963,26 +964,26 @@ impl Board {
         if white {
             self.white &= !start_mask;
             self.white |= end_mask;
-            self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
                 [mov.starting_index() as usize][0][start_piece_type_index];
-            self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
                 [mov.ending_index() as usize][0][end_piece_type_index];
         } else {
             self.black &= !start_mask;
             self.black |= end_mask;
-            self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
                 [mov.starting_index() as usize][1][start_piece_type_index];
-            self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
                 [mov.ending_index() as usize][1][end_piece_type_index];
         }
 
         // Toggle white to move
         self.flags ^= 1 << 4;
-        self.zobrist_hash ^= self.zobrist_numbers.white_to_move;
+        self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_to_move;
 
         // Clear en passant flags
         if let Some(target) = self.en_passant_target() {
-            self.zobrist_hash ^= self.zobrist_numbers.en_passant_target[if white { 1 } else { 0 }]
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.en_passant_target[if white { 1 } else { 0 }]
                 [(target % 8) as usize];
         }
         self.flags &= !(0b11111 << 5);
@@ -994,7 +995,7 @@ impl Board {
             {
                 // Then clear the flag for white's kingside castling
                 self.flags &= !1;
-                self.zobrist_hash ^= self.zobrist_numbers.white_kingside_castling_rights;
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_kingside_castling_rights;
             }
             if self.queenside_castling_available(true) // If white's queenside castling is available,
                 // and either the A file rook or the king moved
@@ -1002,7 +1003,7 @@ impl Board {
             {
                 // Then clear the flag for white's queenside castling
                 self.flags &= !(1 << 1);
-                self.zobrist_hash ^= self.zobrist_numbers.white_queenside_castling_rights;
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_queenside_castling_rights;
             }
             if self.kingside_castling_available(false) // If black's kingside castling is available,
                 // and we're capturing the rook on H8
@@ -1010,7 +1011,7 @@ impl Board {
             {
                 // Then clear the flag for black's kingside castling
                 self.flags &= !(1 << 2);
-                self.zobrist_hash ^= self.zobrist_numbers.black_kingside_castling_rights;
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.black_kingside_castling_rights;
             }
             if self.queenside_castling_available(false) // If black's queenside castling is available,
                 // and we're capturing the rook on A8
@@ -1018,7 +1019,7 @@ impl Board {
             {
                 // Then clear the flag for black's queenside castling
                 self.flags &= !(1 << 3);
-                self.zobrist_hash ^= self.zobrist_numbers.black_queenside_castling_rights;
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.black_queenside_castling_rights;
             }
         } else {
             if self.kingside_castling_available(false) // If black's kingside castling is available,
@@ -1027,7 +1028,7 @@ impl Board {
             {
                 // Then clear the flag for black's kingside castling
                 self.flags &= !(1 << 2);
-                self.zobrist_hash ^= self.zobrist_numbers.black_kingside_castling_rights;
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.black_kingside_castling_rights;
             }
             if self.queenside_castling_available(false) // If black's queenside castling is available,
                 // and either the A file rook moved, or the king moved
@@ -1035,7 +1036,7 @@ impl Board {
             {
                 // Then clear the flag for black's queenside castling
                 self.flags &= !(1 << 3);
-                self.zobrist_hash ^= self.zobrist_numbers.black_queenside_castling_rights;
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.black_queenside_castling_rights;
             }
             if self.kingside_castling_available(true) // If white's kingside castling is available,
             // and we're capturing the rook on H1,
@@ -1043,7 +1044,7 @@ impl Board {
             {
                 // Then clear the flag for white's kingside castling
                 self.flags &= !1;
-                self.zobrist_hash ^= self.zobrist_numbers.white_kingside_castling_rights;
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_kingside_castling_rights;
             }
             if self.queenside_castling_available(true) // If white's queenside castling is available,
             // and we're capturing the rook on A1,
@@ -1051,7 +1052,7 @@ impl Board {
             {
                 // Then clear the flag for white's queenside castling
                 self.flags &= !(1 << 1);
-                self.zobrist_hash ^= self.zobrist_numbers.white_queenside_castling_rights;
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_queenside_castling_rights;
             }
         }
 
@@ -1218,16 +1219,16 @@ impl Board {
             self.white &= !start_mask;
             self.white |= end_mask;
             self.zobrist_hash ^=
-                self.zobrist_numbers.piece_square_hash[mov.starting_index() as usize][0][0];
+                &ZOBRIST_NUMBERS.piece_square_hash[mov.starting_index() as usize][0][0];
             self.zobrist_hash ^=
-                self.zobrist_numbers.piece_square_hash[mov.ending_index() as usize][0][0];
+                &ZOBRIST_NUMBERS.piece_square_hash[mov.ending_index() as usize][0][0];
         } else {
             self.black &= !start_mask;
             self.black |= end_mask;
             self.zobrist_hash ^=
-                self.zobrist_numbers.piece_square_hash[mov.starting_index() as usize][1][0];
+                &ZOBRIST_NUMBERS.piece_square_hash[mov.starting_index() as usize][1][0];
             self.zobrist_hash ^=
-                self.zobrist_numbers.piece_square_hash[mov.ending_index() as usize][1][0];
+                &ZOBRIST_NUMBERS.piece_square_hash[mov.ending_index() as usize][1][0];
         }
 
         self.pawns &= !start_mask;
@@ -1239,18 +1240,18 @@ impl Board {
 
         // Toggle off last en passant target
         if let Some(target) = self.en_passant_target() {
-            self.zobrist_hash ^= self.zobrist_numbers.en_passant_target[if white { 1 } else { 0 }]
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.en_passant_target[if white { 1 } else { 0 }]
                 [(target % 8) as usize];
         }
         // Toggle on this en passant target
-        self.zobrist_hash ^= self.zobrist_numbers.en_passant_target[if white { 0 } else { 1 }]
+        self.zobrist_hash ^= &ZOBRIST_NUMBERS.en_passant_target[if white { 0 } else { 1 }]
             [(mov.starting_index() % 8) as usize];
 
         // Reset halfmove clock
         self.halfmove_clock = 0;
         // Toggle white to move
         self.flags ^= 1 << 4;
-        self.zobrist_hash ^= self.zobrist_numbers.white_to_move;
+        self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_to_move;
         // Clear en passant flags
         self.flags &= !(0b11111 << 5);
         // Flag en passant
@@ -1342,27 +1343,27 @@ impl Board {
             self.white |= end_mask;
             self.black &= !capture_mask;
             self.zobrist_hash ^=
-                self.zobrist_numbers.piece_square_hash[mov.starting_index() as usize][0][0];
+                &ZOBRIST_NUMBERS.piece_square_hash[mov.starting_index() as usize][0][0];
             self.zobrist_hash ^=
-                self.zobrist_numbers.piece_square_hash[mov.ending_index() as usize][0][0];
+                &ZOBRIST_NUMBERS.piece_square_hash[mov.ending_index() as usize][0][0];
             self.zobrist_hash ^=
-                self.zobrist_numbers.piece_square_hash[capture_index as usize][1][0];
+                &ZOBRIST_NUMBERS.piece_square_hash[capture_index as usize][1][0];
         } else {
             self.black &= !start_mask;
             self.black |= end_mask;
             self.white &= !capture_mask;
             self.zobrist_hash ^=
-                self.zobrist_numbers.piece_square_hash[mov.starting_index() as usize][1][0];
+                &ZOBRIST_NUMBERS.piece_square_hash[mov.starting_index() as usize][1][0];
             self.zobrist_hash ^=
-                self.zobrist_numbers.piece_square_hash[mov.ending_index() as usize][1][0];
+                &ZOBRIST_NUMBERS.piece_square_hash[mov.ending_index() as usize][1][0];
             self.zobrist_hash ^=
-                self.zobrist_numbers.piece_square_hash[capture_index as usize][0][0];
+                &ZOBRIST_NUMBERS.piece_square_hash[capture_index as usize][0][0];
         }
 
         self.pawns &= !(start_mask | capture_mask);
         self.pawns |= end_mask;
         // Toggle off this en passant target
-        self.zobrist_hash ^= self.zobrist_numbers.en_passant_target[if white { 1 } else { 0 }]
+        self.zobrist_hash ^= &ZOBRIST_NUMBERS.en_passant_target[if white { 1 } else { 0 }]
             [(mov.ending_index() % 8) as usize];
 
         let flags = self.flags;
@@ -1371,7 +1372,7 @@ impl Board {
         self.halfmove_clock = 0;
         // Toggle white to move
         self.flags ^= 1 << 4;
-        self.zobrist_hash ^= self.zobrist_numbers.white_to_move;
+        self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_to_move;
         // Clear en passant flags
         self.flags &= !(0b11111 << 5);
 
@@ -1425,31 +1426,31 @@ impl Board {
             if kingside {
                 rook_start = H1;
                 rook_end = F1;
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[H1 as usize][0][3];
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[F1 as usize][0][3];
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[H1 as usize][0][3];
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[F1 as usize][0][3];
             } else {
                 rook_start = A1;
                 rook_end = D1;
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[A1 as usize][0][3];
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[D1 as usize][0][3];
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[A1 as usize][0][3];
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[D1 as usize][0][3];
             }
         } else {
             if kingside {
                 rook_start = H8;
                 rook_end = F8;
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[H8 as usize][1][3];
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[F8 as usize][1][3];
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[H8 as usize][1][3];
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[F8 as usize][1][3];
             } else {
                 rook_start = A8;
                 rook_end = D8;
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[A8 as usize][1][3];
-                self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[D8 as usize][1][3];
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[A8 as usize][1][3];
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[D8 as usize][1][3];
             }
         }
-        self.zobrist_hash ^= self.zobrist_numbers.piece_square_hash[mov.starting_index() as usize]
+        self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[mov.starting_index() as usize]
             [!white as usize][5];
         self.zobrist_hash ^=
-            self.zobrist_numbers.piece_square_hash[mov.ending_index() as usize][!white as usize][5];
+            &ZOBRIST_NUMBERS.piece_square_hash[mov.ending_index() as usize][!white as usize][5];
 
         let net = &nnue::NETWORK;
         let white_king_sq = (self.kings & self.white).trailing_zeros() as usize;
@@ -1510,7 +1511,7 @@ impl Board {
 
         // Toggle off en passant target
         if let Some(target) = self.en_passant_target() {
-            self.zobrist_hash ^= self.zobrist_numbers.en_passant_target[if white { 1 } else { 0 }]
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.en_passant_target[if white { 1 } else { 0 }]
                 [(target % 8) as usize];
         }
 
@@ -1518,18 +1519,18 @@ impl Board {
         self.halfmove_clock = self.halfmove_clock.saturating_add(1);
         // Toggle white to move
         self.flags ^= 1 << 4;
-        self.zobrist_hash ^= self.zobrist_numbers.white_to_move;
+        self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_to_move;
         // Clear en passant flags
         self.flags &= !(0b11111 << 5);
 
         if white {
             self.flags &= !0b11;
-            self.zobrist_hash ^= self.zobrist_numbers.white_kingside_castling_rights;
-            self.zobrist_hash ^= self.zobrist_numbers.white_queenside_castling_rights;
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_kingside_castling_rights;
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_queenside_castling_rights;
         } else {
             self.flags &= !0b1100;
-            self.zobrist_hash ^= self.zobrist_numbers.black_kingside_castling_rights;
-            self.zobrist_hash ^= self.zobrist_numbers.black_queenside_castling_rights;
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.black_kingside_castling_rights;
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.black_queenside_castling_rights;
         }
 
         self.repetition_table.push(self.zobrist_hash);
@@ -1583,13 +1584,13 @@ impl Board {
 
         // Toggle off en passant target
         if let Some(target) = self.en_passant_target() {
-            self.zobrist_hash ^= self.zobrist_numbers.en_passant_target
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.en_passant_target
                 [if self.white_to_move() { 1 } else { 0 }][(target % 8) as usize];
         }
 
         // Toggle white to move
         self.flags ^= 1 << 4;
-        self.zobrist_hash ^= self.zobrist_numbers.white_to_move;
+        self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_to_move;
         // Clear en passant flags
         self.flags &= !(0b11111 << 5);
 
