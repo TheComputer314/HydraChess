@@ -23,6 +23,9 @@ const MAX_MOVES: usize = 218;
 const MAX_BUTTERFLY_HISTORY: i32 = 16_384;
 const MAX_CONTINUATION_HISTORY: i32 = 16_384;
 const MAX_CAPTURE_HISTORY: i32 = 16_384;
+const CORRECTION_SIZE: usize = 16_384;
+const CORRECTION_LIMIT: i32 = 16_384;
+const CORRECTION_SCALE: i32 = 512;
 
 const CONT_PIECES: usize = 12;
 const CONT_SQUARES: usize = 64;
@@ -88,6 +91,8 @@ pub struct Search {
     butterfly_history: Box<[[[i32; 64]; 64]; 2]>,
     continuation_history: Box<[i32]>,
     capture_history: Box<[[[i16; 6]; 64]; 12]>,
+    pawn_correction: Box<[[i32; CORRECTION_SIZE]; 2]>,
+    non_pawn_correction: Box<[[[i32; CORRECTION_SIZE]; 2]; 2]>,
     counter_moves: Box<[[Move; 64]; 12]>,
     move_stack: [StackEntry; MAX_PLIES as usize + 1],
     root_depth: u8,
@@ -195,6 +200,8 @@ impl Search {
             butterfly_history: Box::new([[[0; 64]; 64]; 2]),
             continuation_history: vec![0i32; CONTINUATION_HISTORY_SIZE].into_boxed_slice(),
             capture_history: Box::new([[[0i16; 6]; 64]; 12]),
+            pawn_correction: Box::new([[0; CORRECTION_SIZE]; 2]),
+            non_pawn_correction: Box::new([[[0; CORRECTION_SIZE]; 2]; 2]),
             counter_moves: Box::new([[Move::null(); 64]; 12]),
             move_stack: [StackEntry::default(); MAX_PLIES as usize + 1],
             root_depth: 0,
@@ -205,6 +212,15 @@ impl Search {
         *self.butterfly_history = [[[0; 64]; 64]; 2];
         self.continuation_history.fill(0);
         *self.capture_history = [[[0; 6]; 64]; 12];
+        self.pawn_correction
+            .iter_mut()
+            .flatten()
+            .for_each(|c| *c = 0);
+        self.non_pawn_correction
+            .iter_mut()
+            .flatten()
+            .flatten()
+            .for_each(|c| *c = 0);
         *self.counter_moves = [[Move::null(); 64]; 12];
     }
 
@@ -232,23 +248,19 @@ impl Search {
         // State reset
         self.nodes_searched = 0;
         self.move_stack.fill(StackEntry::default());
-        for side in &mut self.butterfly_history {
-            for start in side {
-                for end in start {
-                    *end /= 2;
-                }
-            }
-        }
-        for score in self.continuation_history.iter_mut() {
-            *score /= 2;
-        }
-        for by_to in self.capture_history.iter_mut() {
-            for by_victim in by_to.iter_mut() {
-                for score in by_victim.iter_mut() {
-                    *score /= 2;
-                }
-            }
-        }
+        self.butterfly_history
+            .iter_mut()
+            .flatten()
+            .flatten()
+            .for_each(|score| *score /= 2);
+        self.continuation_history
+            .iter_mut()
+            .for_each(|score| *score /= 2);
+        self.capture_history
+            .iter_mut()
+            .flatten()
+            .flatten()
+            .for_each(|score| *score /= 2);
 
         let legal_moves = move_generation::legal_moves(board);
         if legal_moves.length == 0 {
@@ -280,8 +292,8 @@ impl Search {
         }
         let mut sorted_moves: Vec<(Move, i16)> = sorted_moves.iter().map(|&m| (m, 0)).collect();
 
-        self.move_stack[0].static_eval =
-            tt_result.map_or_else(|| nnue::evaluate(board), |r| r.static_score);
+        let raw_static_eval = tt_result.map_or_else(|| nnue::evaluate(board), |r| r.static_score);
+        self.move_stack[0].static_eval = self.corrected_eval(board, raw_static_eval);
 
         let mut best_score = tt_result.map_or_else(|| -i16::MAX, |r| r.search_score);
         let mut best_move = sorted_moves[0].0;
@@ -636,7 +648,12 @@ impl Search {
         let raw_static_eval =
             tt_result.map_or_else(|| nnue::evaluate(board), |tt_result| tt_result.static_score);
 
-        let mut static_eval = raw_static_eval;
+        let corrected_static_eval = if in_check {
+            raw_static_eval
+        } else {
+            self.corrected_eval(board, raw_static_eval)
+        };
+        let mut static_eval = corrected_static_eval;
         if let Some(result) = tt_result
             && !is_mate_score(result.search_score)
             && match result.node_type {
@@ -658,7 +675,7 @@ impl Search {
         {
             return self.quiescence(
                 board,
-                static_eval,
+                raw_static_eval,
                 search_state,
                 if in_check {
                     moves
@@ -671,11 +688,11 @@ impl Search {
             );
         }
 
-        self.move_stack[search_ply as usize + 1].static_eval = raw_static_eval;
+        self.move_stack[search_ply as usize + 1].static_eval = corrected_static_eval;
         let improving = if search_ply < 2 {
             false
         } else {
-            raw_static_eval > self.move_stack[search_ply as usize - 1].static_eval
+            corrected_static_eval > self.move_stack[search_ply as usize - 1].static_eval
         };
 
         // Reverse futility pruning: If the static eval is *really* good, just skip searching since
@@ -1105,6 +1122,21 @@ impl Search {
                 ),
                 search_ply,
             );
+
+            let best_is_quiet =
+                best_move == Move::null() || (!best_move.is_capture() && !best_move.is_promotion());
+            if !in_check
+                && best_is_quiet
+                && !is_decisive(best_value)
+                && !(evaluation_type == -1 && best_value <= static_eval)
+                && !(evaluation_type == 1 && best_value >= static_eval)
+            {
+                self.update_correction(
+                    board,
+                    depth,
+                    i32::from(best_value) - i32::from(static_eval),
+                );
+            }
         }
         Some((best_value, best_searched_ply))
     }
@@ -1113,7 +1145,7 @@ impl Search {
     fn quiescence(
         &mut self,
         board: &mut Board,
-        static_eval: i16,
+        raw_eval: i16,
         search_state: &SearchState,
         moves: Moves,
         alpha: i16,
@@ -1150,16 +1182,21 @@ impl Search {
             }
         }
         let tt_move = tt_result.map(|tt| tt.best_move);
+        let raw_static_eval = tt_result.map_or(raw_eval, |tt_result| tt_result.static_score);
+        let in_check = moves.check;
+        let static_eval = if in_check {
+            raw_static_eval
+        } else {
+            self.corrected_eval(board, raw_static_eval)
+        };
 
         if moves.length == 0 {
-            return if moves.check {
+            return if in_check {
                 Some((search_ply as i16 - Self::IMMEDIATE_MATE_SCORE, search_ply)) // Checkmate
             } else {
                 Some((static_eval, search_ply)) // No more tactical moves to be made
             };
         }
-
-        let in_check = moves.check;
 
         // Evaluate if doing nothing is better
         // If it is, return immediately
@@ -1232,7 +1269,7 @@ impl Search {
             board.zobrist_hash,
             EntryResult {
                 search_score: best_value,
-                static_score: static_eval,
+                static_score: raw_static_eval,
                 depth: 0,
                 node_type,
                 best_move,
@@ -1414,6 +1451,55 @@ impl Search {
                     .clamp(-max_continuation, max_continuation);
             }
         }
+    }
+
+    fn corrected_eval(&self, board: &Board, raw_eval: i16) -> i16 {
+        let side = (!board.white_to_move()) as usize;
+        let keys = Self::correction_keys(board);
+        let correction = self.pawn_correction[side][keys[0]] * 2
+            + self.non_pawn_correction[side][0][keys[1]]
+            + self.non_pawn_correction[side][1][keys[2]];
+        let max_eval = i32::from(Self::IMMEDIATE_MATE_SCORE) - i32::from(MAX_PLIES) - 1;
+        (i32::from(raw_eval) + correction / CORRECTION_SCALE).clamp(-max_eval, max_eval) as i16
+    }
+
+    fn update_correction(&mut self, board: &Board, depth: u8, difference: i32) {
+        let side = (!board.white_to_move()) as usize;
+        let keys = Self::correction_keys(board);
+        let bonus = (difference * i32::from(depth.min(16)) * 2)
+            .clamp(-CORRECTION_LIMIT / 8, CORRECTION_LIMIT / 8);
+
+        #[inline(always)]
+        fn update_correction_entry(entry: &mut i32, bonus: i32) {
+            *entry += bonus - *entry * bonus.abs() / CORRECTION_LIMIT;
+        }
+        update_correction_entry(&mut self.pawn_correction[side][keys[0]], bonus);
+        update_correction_entry(&mut self.non_pawn_correction[side][0][keys[1]], bonus);
+        update_correction_entry(&mut self.non_pawn_correction[side][1][keys[2]], bonus);
+    }
+
+    #[inline(always)]
+    fn correction_keys(board: &Board) -> [usize; 3] {
+        #[inline(always)]
+        fn mix(value: u64, seed: u64) -> u64 {
+            let value = (value ^ seed).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            (value ^ (value >> 31)).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+        }
+
+        const SHIFT: u32 = 64 - CORRECTION_SIZE.trailing_zeros();
+        let pawns = mix(board.pawns & board.white, 1) ^ mix(board.pawns & board.black, 2);
+        let pieces = |color: u64| {
+            mix(board.knights & color, 3)
+                ^ mix(board.bishops & color, 4)
+                ^ mix(board.rooks & color, 5)
+                ^ mix(board.queens & color, 6)
+                ^ mix(board.kings & color, 7)
+        };
+        [
+            (pawns >> SHIFT) as usize,
+            (pieces(board.white) >> SHIFT) as usize,
+            (pieces(board.black) >> SHIFT) as usize,
+        ]
     }
 
     fn count_nodes(&mut self, nodes_searched: &AtomicU64) {
