@@ -43,6 +43,46 @@ fn continuation_index(
         + curr_to
 }
 
+/// Bounds on how far the soft time limit's base may be scaled
+const MIN_TIME_SCALE: f64 = 0.4;
+const MAX_TIME_SCALE: f64 = 2.5;
+
+/// Calculate soft and hard time limits
+pub(crate) fn compute_time_limits(
+    time_left_ms: u64,
+    increment_ms: u64,
+    overhead_ms: u64,
+    moves_played: u64,
+) -> (u64, u64) {
+    if time_left_ms == u64::MAX {
+        return (u64::MAX, u64::MAX);
+    }
+    let available = time_left_ms.max(1) as f64;
+    let increment = increment_ms as f64;
+    // Expect fewer moves left as the game goes on, but always plan for at least 30
+    let moves_left = (60.0 - moves_played as f64 / 2.0).max(30.0);
+    // Ramp up multiplier for time left as game goes on
+    let ramp = (0.2 + 0.05 * moves_played as f64).min(1.0);
+    // Base time limit: This value dominates for early moves, but is
+    // overshadowed by other factors later in the game
+    // The base is deliberately short to avoid wasting a bunch of time early
+    let base = (available / moves_left + increment * 0.75) * ramp;
+    // Soft time limit of at least 1 ms and at max 50% available time
+    let soft = base.min(available * 0.5).max(1.0) as u64;
+    let hard = (base * (MAX_TIME_SCALE + 1.0))
+        // Max hard limit
+        .min(available / 20.0 + increment / 2.0)
+        // At least soft time limit
+        .max(soft as f64)
+        // At most max available time
+        .min(available)
+        .max(1.0) as u64;
+    (
+        soft.saturating_sub(overhead_ms).max(10),
+        hard.saturating_sub(overhead_ms).max(10),
+    )
+}
+
 pub struct Search {
     pub(crate) nodes_searched: u64,
     butterfly_history: Box<[[[i32; 64]; 64]; 2]>,
@@ -128,8 +168,8 @@ pub struct SearchState<'a> {
     pub stop_signal: &'a AtomicBool,
     pub ponder: &'a AtomicBool,
     pub nodes_searched: &'a AtomicU64,
-    pub time_left_ms: u64,
-    pub increment: u64,
+    pub soft_limit_ms: u64,
+    pub hard_limit_ms: u64,
     pub timer: Instant,
     pub clock: Cell<Instant>,
     /// Whether this search started in ponder mode
@@ -179,7 +219,7 @@ impl Search {
         if search_state.max_depth < MAX_DEPTH {
             return true;
         }
-        search_state.elapsed_ms() < (search_state.time_left_ms / 15 + search_state.increment / 2)
+        search_state.elapsed_ms() < search_state.hard_limit_ms
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -251,6 +291,7 @@ impl Search {
         let mut last_best_move = tt_move.unwrap_or(Move::null());
 
         let mut mate_finding = tt_result.is_some_and(|r| is_mate_score(r.search_score));
+        let mut previous_score = best_score;
 
         // Iterative deepening: Information from previous searches can make the next search faster, so searching the
         // same position over and over with increasing depth is faster than doing a fixed depth search
@@ -440,27 +481,27 @@ impl Search {
             }
 
             if search_state.max_depth == MAX_DEPTH && !search_state.ponder.load(Relaxed) {
-                // If the best move stayed the same, we don't need to spend that much more
-                // time on it
-                let mult;
+                // If the best move stayed the same, we don't need to spend that much more time on
+                // it, but if the search is unstable, spend more time on it
                 if best_move == last_best_move {
                     stability += 1;
-                    mult = 1.0;
                 } else {
                     stability = 0;
                     last_best_move = best_move;
-                    mult = 1.5;
                 }
-                // So progressively shrink the soft time limit as stability increases
-                const MULTIPLIERS: [f64; 7] = [2.0, 1.5, 1.2, 1.0, 0.8, 0.75, 0.5];
-                let time_mult = MULTIPLIERS[stability.min(6) as usize] * mult;
-                if search_state.elapsed_ms() as f64
-                    > ((search_state.time_left_ms / 30 + search_state.increment / 2) as f64)
-                        * time_mult
-                {
+                const STABILITY_SCALE: [f64; 7] = [2.0, 1.5, 1.2, 1.0, 0.8, 0.75, 0.5];
+                let mut scale = STABILITY_SCALE[stability.min(6) as usize];
+                if depth > 1 && best_score < previous_score - 30 {
+                    scale *= 1.25;
+                }
+                let scale = scale.clamp(MIN_TIME_SCALE, MAX_TIME_SCALE);
+                let soft_limit = (search_state.soft_limit_ms as f64 * scale) as u64;
+                if search_state.elapsed_ms() >= soft_limit.min(search_state.hard_limit_ms) {
                     break 'iterative_deepening;
                 }
             }
+
+            previous_score = best_score;
 
             if !mate_finding && is_decisive(best_score) {
                 mate_finding = true;

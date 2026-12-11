@@ -75,6 +75,12 @@ fn main() {
                 .unwrap();
                 writeln!(out, "option name SyzygyPath type string default <empty>").unwrap();
                 writeln!(out, "option name Ponder type check default false").unwrap();
+                writeln!(
+                    out,
+                    "option name Move Overhead type spin default {} min 0 max 1000",
+                    search_threads::DEFAULT_OVERHEAD_MS
+                )
+                .unwrap();
                 writeln!(out, "uciok").unwrap();
                 out.flush().unwrap();
             }
@@ -187,7 +193,16 @@ fn main() {
                         ready_signal.store(false, Ordering::Release);
                         cmd_tx.send(EngineCommand::SetTablebasePath(path)).unwrap();
                     }
-                    _ => {},
+                    "Move" => {
+                        if parts[3] == "Overhead" {
+                            let overhead_ms = parts[4].parse::<u64>().unwrap();
+                            ready_signal.store(false, Ordering::Release);
+                            cmd_tx
+                                .send(EngineCommand::SetMoveOverhead(overhead_ms))
+                                .unwrap();
+                        }
+                    }
+                    _ => {}
                 }
             }
             "debug" => {
@@ -227,6 +242,7 @@ enum EngineCommand {
     SetThreads(usize),
     SetHash(usize),
     SetTablebasePath(String),
+    SetMoveOverhead(u64),
     Debug,
     Quit,
 }
@@ -275,6 +291,9 @@ fn search_loop(cmd_rx: Receiver<EngineCommand>, signals: &Signals) {
                 println!("Tablebase path set to: {}", path);
                 signals.ready_signal.store(true, Ordering::Release);
                 signals.main_thread.unpark();
+            }
+            EngineCommand::SetMoveOverhead(overhead_ms) => {
+                search.set_move_overhead(overhead_ms);
             }
             EngineCommand::Debug => {
                 search.debug();
