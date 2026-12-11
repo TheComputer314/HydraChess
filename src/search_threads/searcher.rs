@@ -723,7 +723,7 @@ impl Search {
             let result = self.negamax(
                 board,
                 search_state,
-                depth.saturating_sub(reduction + 1),
+                depth.saturating_sub(reduction + 1).max(1),
                 search_ply + 1,
                 -beta - 1,
                 -beta,
