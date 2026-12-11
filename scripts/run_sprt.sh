@@ -2,7 +2,7 @@
 #SBATCH -c 20
 #SBATCH --ntasks 1
 #SBATCH -N 1
-#SBATCH --mem=10G
+#SBATCH --mem=12G
 #SBATCH -p cpu
 #SBATCH --constraint="x86_64_v4"
 #SBATCH --mail-type=ALL
@@ -102,7 +102,8 @@ echo "=== Running fastchess SPRT ==="
 fastchess \
     -engine cmd=./target/release/HydraChess name=HydraChessLatest \
     -engine cmd="$PREV_BIN" name=HydraChessPrev \
-    -each tc=10+0.1 \
+    -each tc=10+0.1 option.Threads=1 \
+    -recover \
     -openings file="$OPENINGS_FILE" format=pgn order=random \
     -tb ./versions/Syzygy \
     -tbpieces 5 \
