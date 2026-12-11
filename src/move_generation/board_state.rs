@@ -964,17 +964,17 @@ impl Board {
         if white {
             self.white &= !start_mask;
             self.white |= end_mask;
-            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
-                [mov.starting_index() as usize][0][start_piece_type_index];
-            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
-                [mov.ending_index() as usize][0][end_piece_type_index];
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[mov.starting_index() as usize]
+                [0][start_piece_type_index];
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[mov.ending_index() as usize][0]
+                [end_piece_type_index];
         } else {
             self.black &= !start_mask;
             self.black |= end_mask;
-            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
-                [mov.starting_index() as usize][1][start_piece_type_index];
-            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash
-                [mov.ending_index() as usize][1][end_piece_type_index];
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[mov.starting_index() as usize]
+                [1][start_piece_type_index];
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[mov.ending_index() as usize][1]
+                [end_piece_type_index];
         }
 
         // Toggle white to move
@@ -1346,8 +1346,7 @@ impl Board {
                 &ZOBRIST_NUMBERS.piece_square_hash[mov.starting_index() as usize][0][0];
             self.zobrist_hash ^=
                 &ZOBRIST_NUMBERS.piece_square_hash[mov.ending_index() as usize][0][0];
-            self.zobrist_hash ^=
-                &ZOBRIST_NUMBERS.piece_square_hash[capture_index as usize][1][0];
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[capture_index as usize][1][0];
         } else {
             self.black &= !start_mask;
             self.black |= end_mask;
@@ -1356,8 +1355,7 @@ impl Board {
                 &ZOBRIST_NUMBERS.piece_square_hash[mov.starting_index() as usize][1][0];
             self.zobrist_hash ^=
                 &ZOBRIST_NUMBERS.piece_square_hash[mov.ending_index() as usize][1][0];
-            self.zobrist_hash ^=
-                &ZOBRIST_NUMBERS.piece_square_hash[capture_index as usize][0][0];
+            self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[capture_index as usize][0][0];
         }
 
         self.pawns &= !(start_mask | capture_mask);
@@ -1447,8 +1445,8 @@ impl Board {
                 self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[D8 as usize][1][3];
             }
         }
-        self.zobrist_hash ^= &ZOBRIST_NUMBERS.piece_square_hash[mov.starting_index() as usize]
-            [!white as usize][5];
+        self.zobrist_hash ^=
+            &ZOBRIST_NUMBERS.piece_square_hash[mov.starting_index() as usize][!white as usize][5];
         self.zobrist_hash ^=
             &ZOBRIST_NUMBERS.piece_square_hash[mov.ending_index() as usize][!white as usize][5];
 
@@ -1524,13 +1522,21 @@ impl Board {
         self.flags &= !(0b11111 << 5);
 
         if white {
+            if self.kingside_castling_available(true) {
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_kingside_castling_rights;
+            }
+            if self.queenside_castling_available(true) {
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_queenside_castling_rights;
+            }
             self.flags &= !0b11;
-            self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_kingside_castling_rights;
-            self.zobrist_hash ^= &ZOBRIST_NUMBERS.white_queenside_castling_rights;
         } else {
+            if self.kingside_castling_available(false) {
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.black_kingside_castling_rights;
+            }
+            if self.queenside_castling_available(false) {
+                self.zobrist_hash ^= &ZOBRIST_NUMBERS.black_queenside_castling_rights;
+            }
             self.flags &= !0b1100;
-            self.zobrist_hash ^= &ZOBRIST_NUMBERS.black_kingside_castling_rights;
-            self.zobrist_hash ^= &ZOBRIST_NUMBERS.black_queenside_castling_rights;
         }
 
         self.repetition_table.push(self.zobrist_hash);
