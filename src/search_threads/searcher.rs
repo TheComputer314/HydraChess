@@ -71,7 +71,7 @@ pub(crate) fn compute_time_limits(
     let soft = base.min(available * 0.5).max(1.0) as u64;
     let hard = (base * (MAX_TIME_SCALE + 1.0))
         // Max hard limit
-        .min(available / 20.0 + increment / 2.0)
+        .min(available * 0.3 + increment * 0.75)
         // At least soft time limit
         .max(soft as f64)
         // At most max available time
