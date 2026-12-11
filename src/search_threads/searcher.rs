@@ -394,6 +394,13 @@ impl Search {
                     };
 
                     if result.is_none() {
+                        // If the search got canceled and the best move changed,
+                        // keep it, since by definition it's an improvement over
+                        // the last iteration's best move.
+                        if depth_best_move != best_move {
+                            best_move = depth_best_move;
+                            best_ply = depth_best_ply;
+                        }
                         board.unmake_move(mov, metadata);
                         break 'iterative_deepening;
                     }
