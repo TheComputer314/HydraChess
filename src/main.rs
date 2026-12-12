@@ -195,7 +195,7 @@ fn main() {
                     }
                     "Move" => {
                         if parts[3] == "Overhead" {
-                            let overhead_ms = parts[4].parse::<u64>().unwrap();
+                            let overhead_ms = parts[5].parse::<u64>().unwrap();
                             ready_signal.store(false, Ordering::Release);
                             cmd_tx
                                 .send(EngineCommand::SetMoveOverhead(overhead_ms))
@@ -294,6 +294,8 @@ fn search_loop(cmd_rx: Receiver<EngineCommand>, signals: &Signals) {
             }
             EngineCommand::SetMoveOverhead(overhead_ms) => {
                 search.set_move_overhead(overhead_ms);
+                signals.ready_signal.store(true, Ordering::Release);
+                signals.main_thread.unpark();
             }
             EngineCommand::Debug => {
                 search.debug();
