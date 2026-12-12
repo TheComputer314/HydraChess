@@ -6,7 +6,7 @@ use crate::search_threads::{SearchThreads, Signals};
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::{process, thread};
 
@@ -27,11 +27,11 @@ fn main() {
 
     let (cmd_tx, cmd_rx) = channel::<EngineCommand>();
     let stop_signal = Arc::new(AtomicBool::new(false));
-    let ready_signal = Arc::new(AtomicBool::new(true));
+    let ready_operations = Arc::new(AtomicUsize::new(1));
     let ponder_signal = Arc::new(AtomicBool::new(false));
 
     let stop_signal_clone = stop_signal.clone();
-    let ready_signal_clone = ready_signal.clone();
+    let ready_operations_clone = ready_operations.clone();
     let ponder_signal_clone = ponder_signal.clone();
     let main_thread = thread::current();
     let search_thread_handle = thread::spawn(move || {
@@ -39,7 +39,7 @@ fn main() {
             cmd_rx,
             &Signals {
                 stop_signal: stop_signal_clone,
-                ready_signal: ready_signal_clone,
+                operations: ready_operations_clone,
                 ponder_signal: ponder_signal_clone,
                 main_thread,
             },
@@ -85,7 +85,7 @@ fn main() {
                 out.flush().unwrap();
             }
             "isready" => {
-                while !ready_signal.load(Ordering::Acquire) {
+                while ready_operations.load(Ordering::Acquire) != 0 {
                     thread::park();
                 }
                 let mut out = stdout.lock();
@@ -93,6 +93,7 @@ fn main() {
                 out.flush().unwrap();
             }
             "ucinewgame" => {
+                ready_operations.fetch_add(1, Ordering::AcqRel);
                 cmd_tx.send(EngineCommand::NewGame).unwrap();
             }
             "position" => {
@@ -179,28 +180,28 @@ fn main() {
                         // parts[3] == "value"
                         let threads = parts[4].parse::<usize>().unwrap();
                         stop_signal.store(true, Ordering::Relaxed);
+                        ready_operations.fetch_add(1, Ordering::AcqRel);
                         cmd_tx.send(EngineCommand::SetThreads(threads)).unwrap();
                     }
                     "Hash" => {
                         // parts[3] == "value"
                         let size_mb = parts[4].parse::<usize>().unwrap();
-                        ready_signal.store(false, Ordering::Release);
+                        ready_operations.fetch_add(1, Ordering::AcqRel);
                         cmd_tx.send(EngineCommand::SetHash(size_mb)).unwrap();
                     }
                     "SyzygyPath" => {
                         // parts[3] == "value"
                         let path = parts[4].to_string();
-                        ready_signal.store(false, Ordering::Release);
+                        ready_operations.fetch_add(1, Ordering::AcqRel);
                         cmd_tx.send(EngineCommand::SetTablebasePath(path)).unwrap();
                     }
-                    "Move" => {
-                        if parts[3] == "Overhead" {
-                            let overhead_ms = parts[5].parse::<u64>().unwrap();
-                            ready_signal.store(false, Ordering::Release);
-                            cmd_tx
-                                .send(EngineCommand::SetMoveOverhead(overhead_ms))
-                                .unwrap();
-                        }
+                    "Move" if parts[3] == "Overhead" => {
+                        // parts[4] == "value"
+                        let overhead_ms = parts[5].parse::<u64>().unwrap();
+                        ready_operations.fetch_add(1, Ordering::AcqRel);
+                        cmd_tx
+                            .send(EngineCommand::SetMoveOverhead(overhead_ms))
+                            .unwrap();
                     }
                     _ => {}
                 }
@@ -252,10 +253,8 @@ fn search_loop(cmd_rx: Receiver<EngineCommand>, signals: &Signals) {
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
             EngineCommand::NewGame => {
-                signals.ready_signal.store(false, Ordering::Release);
                 search.new_game();
-                signals.ready_signal.store(true, Ordering::Release);
-                signals.main_thread.unpark();
+                signals.ready_ok();
             }
             EngineCommand::Position { position } => {
                 search.position(&position);
@@ -276,26 +275,21 @@ fn search_loop(cmd_rx: Receiver<EngineCommand>, signals: &Signals) {
                 );
             }
             EngineCommand::SetThreads(threads) => {
-                signals.ready_signal.store(false, Ordering::Release);
                 search.set_threads(threads);
-                signals.ready_signal.store(true, Ordering::Release);
-                signals.main_thread.unpark();
+                signals.ready_ok();
             }
             EngineCommand::SetHash(size_mb) => {
                 search.set_hash(size_mb);
-                signals.ready_signal.store(true, Ordering::Release);
-                signals.main_thread.unpark();
+                signals.ready_ok();
             }
             EngineCommand::SetTablebasePath(path) => {
                 search.set_tablebase_path(&path);
                 println!("Tablebase path set to: {}", path);
-                signals.ready_signal.store(true, Ordering::Release);
-                signals.main_thread.unpark();
+                signals.ready_ok();
             }
             EngineCommand::SetMoveOverhead(overhead_ms) => {
                 search.set_move_overhead(overhead_ms);
-                signals.ready_signal.store(true, Ordering::Release);
-                signals.main_thread.unpark();
+                signals.ready_ok();
             }
             EngineCommand::Debug => {
                 search.debug();

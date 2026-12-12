@@ -19,7 +19,7 @@ use std::io::Write;
 use std::io::stdout;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::thread::sleep;
@@ -55,9 +55,17 @@ struct SharedState {
 
 pub struct Signals {
     pub stop_signal: Arc<AtomicBool>,
-    pub ready_signal: Arc<AtomicBool>,
+    pub operations: Arc<AtomicUsize>,
     pub ponder_signal: Arc<AtomicBool>,
     pub main_thread: thread::Thread,
+}
+
+impl Signals {
+    pub fn ready_ok(&self) {
+        if self.operations.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.main_thread.unpark();
+        }
+    }
 }
 
 pub struct SearchThreads {
@@ -73,7 +81,6 @@ pub(crate) const DEFAULT_OVERHEAD_MS: u64 = 10;
 
 impl SearchThreads {
     pub fn new(signals: &Signals) -> Self {
-        signals.ready_signal.store(false, Ordering::Release);
         // Warm up the LazyLock'd lookups
         move_generation::move_lookup::initialize();
 
@@ -86,13 +93,16 @@ impl SearchThreads {
         };
 
         new.spawn_threads(DEFAULT_SEARCH_THREADS);
-        signals.ready_signal.store(true, Ordering::Release);
-        signals.main_thread.unpark();
+        signals.ready_ok();
         new
     }
 
     /// Set the number of search threads.
     pub fn set_threads(&mut self, threads: usize) {
+        if threads == self.worker_handles.len() {
+            return;
+        }
+
         // Tell existing workers to quit, then release them from the start barrier.
         self.shared_state.quit.store(true, Ordering::Release);
         self.shared_state.start_barrier.wait();
