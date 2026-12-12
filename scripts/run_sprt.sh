@@ -111,6 +111,7 @@ fastchess \
     -ratinginterval 5 \
     -sprt elo0=$ELO0 elo1=$ELO1 alpha=$ALPHA beta=$BETA \
     -report penta=true \
+    -log file=sprt.log append=false engine=true \
     -concurrency $CONCURRENCY
 
 echo "=== SPRT test complete ==="
