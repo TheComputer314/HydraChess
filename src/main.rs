@@ -75,12 +75,6 @@ fn main() {
                 .unwrap();
                 writeln!(out, "option name SyzygyPath type string default <empty>").unwrap();
                 writeln!(out, "option name Ponder type check default false").unwrap();
-                writeln!(
-                    out,
-                    "option name Move Overhead type spin default {} min 0 max 1000",
-                    search_threads::DEFAULT_OVERHEAD_MS
-                )
-                .unwrap();
                 writeln!(out, "uciok").unwrap();
                 out.flush().unwrap();
             }

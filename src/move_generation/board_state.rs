@@ -43,6 +43,7 @@ pub struct Board {
     repetition_start: usize,
     /// [white, black]
     pub nnue: [Accumulator; 2],
+    pub moves_played: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -196,13 +197,13 @@ impl fmt::Display for Board {
 
         write!(f, "{}", self.get_halfmove_clock())?;
 
-        write!(f, " 1")?;
+        write!(f, " {}", self.moves_played)?;
 
         Ok(())
     }
 }
 
-type MoveMetadata = ([Accumulator; 2], u8, u16, u64, Option<u8>, usize);
+type MoveMetadata = ([Accumulator; 2], u8, u32, u16, u64, Option<u8>, usize);
 
 impl Board {
     pub fn starting() -> Self {
@@ -216,7 +217,7 @@ impl Board {
         let castling_rights = substrings.next().unwrap();
         let en_passant_target = substrings.next().unwrap();
         let halfmove_clock = substrings.next().unwrap().parse::<u8>().unwrap();
-        // Fullmove clock is disregarded
+        let moves_played = substrings.next().unwrap().parse::<u32>().unwrap();
 
         let zobrist_numbers = &ZOBRIST_NUMBERS;
         // Load pieces into bitboards
@@ -328,6 +329,7 @@ impl Board {
             nnue: [Accumulator {
                 vals: [0; nnue::HIDDEN_SIZE],
             }; 2],
+            moves_played,
         };
         // Build the accumulator for this position once.
         board.nnue = nnue::NETWORK.build(&board);
@@ -723,6 +725,7 @@ impl Board {
     /// - The start index for the repetition table
     pub fn make_move(&mut self, mov: &Move) -> MoveMetadata {
         let last_halfmove_clock = self.halfmove_clock;
+        let last_moves_played = self.moves_played;
         let last_zobrist_hash = self.zobrist_hash;
         let last_accumulator = self.nnue;
         let last_repetition_start = self.repetition_start;
@@ -731,6 +734,10 @@ impl Board {
         // so a king move is a full refresh of that perspective
         let king_moved = !mov.is_null() && mov.starting_mask() & self.kings != 0;
         let mover_is_white = mov.starting_mask() & self.white != 0;
+
+        if !self.white_to_move() {
+            self.moves_played += 1;
+        }
 
         let (last_flags, capture) = if mov.is_null() {
             self.repetition_start = self.repetition_table.len();
@@ -751,6 +758,7 @@ impl Board {
         (
             last_accumulator,
             last_halfmove_clock,
+            last_moves_played,
             last_flags,
             last_zobrist_hash,
             capture,
@@ -1073,6 +1081,7 @@ impl Board {
         let (
             last_accumulator,
             last_halfmove_clock,
+            last_moves_played,
             last_flags,
             last_zobrist_hash,
             capture,
@@ -1082,6 +1091,7 @@ impl Board {
         self.zobrist_hash = last_zobrist_hash;
         self.flags = last_flags;
         self.nnue = last_accumulator;
+        self.moves_played = last_moves_played;
         self.repetition_start = last_repetition_start;
         // Handle null moves
         if mov.is_null() {

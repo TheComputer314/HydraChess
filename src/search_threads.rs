@@ -50,7 +50,6 @@ struct SharedState {
     max_depth: AtomicU64,
     // Bumped on ucinewgame
     new_game_generation: AtomicU64,
-    plies_played: AtomicU64,
 }
 
 pub struct Signals {
@@ -136,9 +135,7 @@ impl SearchThreads {
     }
 
     pub fn set_move_overhead(&self, overhead_ms: u64) {
-        self.shared_state
-            .overhead
-            .store(overhead_ms, Ordering::Release);
+        self.shared_state.overhead.store(overhead_ms, Relaxed);
     }
 
     fn build_state(search_threads: usize) -> SharedState {
@@ -157,7 +154,6 @@ impl SearchThreads {
             nodes_searched: AtomicU64::new(0),
             max_depth: AtomicU64::new(searcher::MAX_DEPTH as u64),
             new_game_generation: AtomicU64::new(0),
-            plies_played: AtomicU64::new(0),
         }
     }
 
@@ -200,12 +196,11 @@ impl SearchThreads {
                     let time_left_ms = state.time_left.load(Relaxed);
                     let increment_ms = state.increment.load(Relaxed);
                     let overhead_ms = state.overhead.load(Relaxed);
-                    let move_number = state.plies_played.load(Relaxed) / 2 + 1;
                     let (soft_limit_ms, hard_limit_ms) = searcher::compute_time_limits(
                         time_left_ms,
                         increment_ms,
                         overhead_ms,
-                        move_number,
+                        board.moves_played,
                     );
                     let result = search.search(
                         &mut board,
@@ -245,7 +240,6 @@ impl SearchThreads {
         self.shared_state
             .new_game_generation
             .fetch_add(1, Ordering::Release);
-        self.shared_state.plies_played.store(0, Relaxed);
     }
 
     pub fn position(&mut self, string: &str) {
@@ -253,13 +247,11 @@ impl SearchThreads {
 
         if parts[0] == "startpos" {
             *self.shared_state.root_board.lock().unwrap() = Board::starting();
-            self.shared_state.plies_played.store(0, Relaxed);
             if parts.len() > 1 && parts[1] == "moves" {
                 self.position_moves(&parts[2..]);
             }
         } else if parts[0] == "fen" {
             *self.shared_state.root_board.lock().unwrap() = Board::from_fen(&parts[1..7].join(" "));
-            self.shared_state.plies_played.store(0, Relaxed);
             if parts.len() > 7 && parts[7] == "moves" {
                 self.position_moves(&parts[8..]);
             }
@@ -270,16 +262,11 @@ impl SearchThreads {
         let mut board = self.shared_state.root_board.lock().unwrap();
         for mov in moves {
             board.move_from_uci_lan(mov);
-            self.shared_state.plies_played.fetch_add(1, Relaxed);
         }
     }
 
     pub fn debug(&self) {
         println!("Board: {}", self.shared_state.root_board.lock().unwrap());
-        println!(
-            "Moves played: {}",
-            self.shared_state.plies_played.load(Relaxed)
-        );
     }
 
     /// Poll the opponent's best move to our best move from the transposition table

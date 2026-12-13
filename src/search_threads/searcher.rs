@@ -46,16 +46,12 @@ fn continuation_index(
         + curr_to
 }
 
-/// Bounds on how far the soft time limit's base may be scaled
-const MIN_TIME_SCALE: f64 = 0.4;
-const MAX_TIME_SCALE: f64 = 2.5;
-
 /// Calculate soft and hard time limits
 pub(crate) fn compute_time_limits(
     time_left_ms: u64,
     increment_ms: u64,
     overhead_ms: u64,
-    moves_played: u64,
+    moves_played: u32,
 ) -> (u64, u64) {
     if time_left_ms == u64::MAX {
         return (u64::MAX, u64::MAX);
@@ -70,16 +66,11 @@ pub(crate) fn compute_time_limits(
     // overshadowed by other factors later in the game
     // The base is deliberately short to avoid wasting a bunch of time early
     let base = (available / moves_left + increment * 0.75) * ramp;
-    // Soft time limit of at least 1 ms and at max 50% available time
-    let soft = base.min(available * 0.5).max(1.0) as u64;
-    let hard = (base * (MAX_TIME_SCALE + 1.0))
-        // Max hard limit
-        .min(available * 0.3 + increment * 0.75)
-        // At least soft time limit
-        .max(soft as f64)
-        // At most max available time
+    let soft = base
+        .min(available * 0.1 + increment * 0.5)
         .min(available)
         .max(1.0) as u64;
+    let hard = (available * 0.3 + increment * 0.75).min(available).max(1.0) as u64;
     (
         soft.saturating_sub(overhead_ms).max(10),
         hard.saturating_sub(overhead_ms).max(10),
@@ -299,7 +290,7 @@ impl Search {
         let mut best_move = sorted_moves[0].0;
         let mut best_depth = tt_result.map_or_else(|| 0, |r| r.depth);
         let mut best_ply = 0;
-        let mut stability = 0;
+        let mut best_move_stability = 0;
         let mut last_best_move = tt_move.unwrap_or(Move::null());
 
         let mut mate_finding = tt_result.is_some_and(|r| is_mate_score(r.search_score));
@@ -500,20 +491,19 @@ impl Search {
             }
 
             if search_state.max_depth == MAX_DEPTH && !search_state.ponder.load(Relaxed) {
-                // If the best move stayed the same, we don't need to spend that much more time on
-                // it, but if the search is unstable, spend more time on it
+                // If the best move stayed the same, we don't need to spend that much more
+                // time on it
                 if best_move == last_best_move {
-                    stability += 1;
+                    best_move_stability += 1;
                 } else {
-                    stability = 0;
+                    best_move_stability = 0;
                     last_best_move = best_move;
                 }
                 const STABILITY_SCALE: [f64; 7] = [2.0, 1.5, 1.2, 1.0, 0.8, 0.75, 0.5];
-                let mut scale = STABILITY_SCALE[stability.min(6) as usize];
+                let mut scale = STABILITY_SCALE[best_move_stability.min(6) as usize];
                 if depth > 1 && best_score < previous_score - 30 {
                     scale *= 1.25;
                 }
-                let scale = scale.clamp(MIN_TIME_SCALE, MAX_TIME_SCALE);
                 let soft_limit = (search_state.soft_limit_ms as f64 * scale) as u64;
                 if search_state.elapsed_ms() >= soft_limit.min(search_state.hard_limit_ms) {
                     break 'iterative_deepening;
