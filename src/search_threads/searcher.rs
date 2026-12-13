@@ -67,10 +67,10 @@ pub(crate) fn compute_time_limits(
     // The base is deliberately short to avoid wasting a bunch of time early
     let base = (available / moves_left + increment * 0.75) * ramp;
     let soft = base
-        .min(available * 0.1 + increment * 0.5)
+        .min(available * 0.05 + increment * 0.5)
         .min(available)
         .max(1.0) as u64;
-    let hard = (available * 0.3 + increment * 0.75).min(available).max(1.0) as u64;
+    let hard = (available * 0.1 + increment * 0.75).min(available).max(1.0) as u64;
     (
         soft.saturating_sub(overhead_ms).max(10),
         hard.saturating_sub(overhead_ms).max(10),
@@ -298,9 +298,8 @@ impl Search {
 
         // Iterative deepening: Information from previous searches can make the next search faster, so searching the
         // same position over and over with increasing depth is faster than doing a fixed depth search
-        // Skip the first few depths if the position was already searched and cached to TT
-        let start_depth =
-            (tt_result.map_or_else(|| 0, |r| r.depth) + (search_id % 4) as u8).min(MAX_DEPTH);
+        // Vary the starting depth to search different lines
+        let start_depth = (search_id % 4) as u8;
         'iterative_deepening: for depth in start_depth..MAX_DEPTH.min(search_state.max_depth) {
             self.root_depth = depth;
             // Sort moves by evaluation from previous search
