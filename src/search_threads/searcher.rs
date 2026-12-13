@@ -382,7 +382,7 @@ impl Search {
                             -alpha - 1,
                             -alpha,
                             -color,
-                            false,
+                            true,
                             mate_finding,
                         );
                         if let Some((score, _)) = res
@@ -585,7 +585,7 @@ impl Search {
             .get(search_ply as usize)
             .and_then(|entry| entry.excluded);
 
-        let pv_node = search_ply == 0 || i32::from(beta) - i32::from(alpha) > 1;
+        let pv_node = i32::from(beta) - i32::from(alpha) > 1;
         let all_node = !(pv_node || cut_node);
 
         let tt_result = search_state
@@ -718,17 +718,19 @@ impl Search {
         // Null move pruning:
         // Passing our turn is *disastrously* bad, so if passing our turn still ends up with a good score,
         // then this line of search is too good to be true
-        if cut_node
+        if !pv_node
             && !in_check
             && !mate_finding
             && excluded_move.is_none()
             // Don't allow two null moves in a row
             && !self.move_stack[search_ply as usize].mov.is_null()
             && i32::from(static_eval) >= i32::from(beta)
-            && search_ply > 5
+            && corrected_static_eval >= beta
             && depth >= 3
-            // Require at least a couple of non-pawn pieces
-            && (board.all_pieces() & !board.kings & !board.pawns).count_ones() > 2
+            // Avoid passing in pawn endings or when only the opponent has pieces.
+            && (if board.white_to_move() { board.white } else { board.black })
+                & !(board.kings | board.pawns)
+                != 0
         {
             let reduction = (3
                 + depth as i32 / 4
@@ -742,8 +744,8 @@ impl Search {
                 search_state,
                 depth.saturating_sub(reduction + 1).max(1),
                 search_ply + 1,
-                -beta - 1,
                 -beta,
+                -beta + 1,
                 -color,
                 false,
                 mate_finding,
