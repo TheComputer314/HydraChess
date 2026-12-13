@@ -76,7 +76,7 @@ pub struct SearchThreads {
 
 pub(crate) const DEFAULT_SEARCH_THREADS: usize = 1;
 pub(crate) const DEFAULT_HASH_MB: usize = 256;
-pub(crate) const DEFAULT_OVERHEAD_MS: u64 = 10;
+pub(crate) const DEFAULT_OVERHEAD_MS: u64 = 50;
 
 impl SearchThreads {
     pub fn new(signals: &Signals) -> Self {
