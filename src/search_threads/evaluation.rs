@@ -2,7 +2,7 @@ use crate::move_generation::mov::Move;
 use crate::move_generation::{Board, move_lookup};
 use std::cmp::max;
 
-const PIECE_VALUES: [i16; 6] = [100, 220, 430, 600, 1000, 20_000];
+const PIECE_VALUES: [i16; 6] = [100, 320, 330, 500, 900, 10_000];
 
 pub fn piece_value(piece_type: usize) -> i16 {
     PIECE_VALUES[piece_type]
