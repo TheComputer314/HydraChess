@@ -604,12 +604,11 @@ impl Search {
             }
         }
 
-        let tablebase_probe = board.probe_syzygy_wdl(search_state.tablebase_reader);
-        if let Ok(tablebase_probe) = tablebase_probe {
+        if let Ok(tablebase_probe) = board.probe_syzygy_wdl(search_state.tablebase_reader) {
             let score = match tablebase_probe {
-                Win | CursedWin => Self::IMMEDIATE_EGTB_SCORE - (search_ply as i16),
-                Loss | BlessedLoss => (search_ply as i16) - Self::IMMEDIATE_EGTB_SCORE,
-                Draw => 0,
+                Win => Self::IMMEDIATE_EGTB_SCORE - (search_ply as i16),
+                Loss => (search_ply as i16) - Self::IMMEDIATE_EGTB_SCORE,
+                _ => 0,
             };
             search_state.transposition_table.insert(
                 board.zobrist_hash,
@@ -623,6 +622,7 @@ impl Search {
                 },
                 search_ply,
             );
+            return Some((score, search_ply));
         }
 
         let moves = move_generation::legal_moves(board);
