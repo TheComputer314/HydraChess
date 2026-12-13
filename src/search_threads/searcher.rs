@@ -754,8 +754,10 @@ impl Search {
         // then this line is probably too good to be true
         let prob_cut_beta = beta.saturating_add(194);
         if !in_check
+            && !pv_node
+            && excluded_move.is_some()
             && !mate_finding
-            && depth >= 3
+            && depth >= 5
             && !(tt_result.is_some() && tt_result.unwrap().search_score < prob_cut_beta)
         {
             // Only look at tactical moves
@@ -768,17 +770,17 @@ impl Search {
                 search_ply,
             );
 
-            for mov in sorted_moves.as_slice().iter().copied() {
-                if excluded_move.is_some_and(|excluded_move| mov == excluded_move) {
+            for mov in sorted_moves.as_slice().iter() {
+                if excluded_move.is_some_and(|excluded_move| *mov == excluded_move) {
                     continue;
                 }
-                if evaluation::static_exchange_evaluation(board, &mov) < prob_cut_beta - static_eval
+                if evaluation::static_exchange_evaluation(board, mov) < prob_cut_beta - static_eval
                 {
                     continue;
                 }
 
-                self.move_stack[search_ply as usize + 1].set_leading_move(&mov, board);
-                let metadata = board.make_move(&mov);
+                self.move_stack[search_ply as usize + 1].set_leading_move(mov, board);
+                let metadata = board.make_move(mov);
                 let search = self.quiescence(
                     board,
                     search_state
@@ -792,7 +794,7 @@ impl Search {
                     search_ply + 1,
                 );
                 if search.is_none() {
-                    board.unmake_move(&mov, metadata);
+                    board.unmake_move(mov, metadata);
                     return None;
                 }
                 let (mut eval, mut search_plies) = search.unwrap();
@@ -812,24 +814,24 @@ impl Search {
                         mate_finding,
                     );
                     if search.is_none() {
-                        board.unmake_move(&mov, metadata);
+                        board.unmake_move(mov, metadata);
                         return None;
                     }
                     (eval, search_plies) = search.unwrap();
                     eval *= -1;
                 }
 
-                board.unmake_move(&mov, metadata);
+                board.unmake_move(mov, metadata);
 
                 if eval > prob_cut_beta {
                     search_state.transposition_table.insert(
                         board.zobrist_hash,
                         EntryResult {
                             search_score: eval,
-                            static_score: static_eval,
-                            depth: PROB_CUT_DELTA_DEPTH + 1,
+                            static_score: raw_static_eval,
+                            depth: depth - (PROB_CUT_DELTA_DEPTH - 1),
                             node_type: -1,
-                            best_move: mov,
+                            best_move: *mov,
                         },
                         search_ply,
                     );
