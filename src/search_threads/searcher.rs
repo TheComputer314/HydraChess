@@ -1009,7 +1009,7 @@ impl Search {
                     mate_finding,
                 );
                 // A reduced search beat alpha: verify at full depth, still with a null window
-                if reduced && result.is_some_and(|r| -r.0 > alpha) {
+                if search_depth < full_depth && result.is_some_and(|r| -r.0 > alpha) {
                     result = self.negamax(
                         board,
                         search_state,
