@@ -657,12 +657,7 @@ impl Search {
         }
 
         // If at max depth or max plies, start the quiescence search
-        if depth == 0 || search_ply >= MAX_PLIES ||
-            // Razoring: If the eval is *really* bad, just skip and go straight to quiescence search.
-            (!mate_finding
-                && all_node
-                && i32::from(static_eval) < i32::from(alpha) - 341 * i32::from(depth))
-        {
+        if depth == 0 || search_ply >= MAX_PLIES {
             return self.quiescence(
                 board,
                 raw_static_eval,
@@ -676,6 +671,30 @@ impl Search {
                 beta,
                 search_ply,
             );
+        }
+
+        // Razoring: If the static eval is *really* bad, do a quick quiescence search
+        // to verify that a searched eval is still bad
+        if !mate_finding
+            && !in_check
+            && excluded_move.is_none()
+            && all_node
+            && i32::from(static_eval) < i32::from(alpha) - 341 * i32::from(depth)
+        {
+            let result = self.quiescence(
+                board,
+                raw_static_eval,
+                search_state,
+                moves.filter_tactical_moves(),
+                alpha,
+                alpha + 1,
+                search_ply,
+            )?;
+
+            let score = result.0;
+            if score <= alpha {
+                return Some((score, search_ply));
+            }
         }
 
         self.move_stack[search_ply as usize + 1].static_eval = corrected_static_eval;
