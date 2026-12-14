@@ -1060,11 +1060,11 @@ impl Search {
             board.unmake_move(&mov, metadata);
             if value > best_value {
                 best_value = value;
+                best_move = mov;
                 best_searched_ply = searched_ply;
             }
             if value > alpha {
                 alpha = value;
-                best_move = mov;
                 if alpha >= beta {
                     let bonus =
                         (16 * depth as i32 * depth as i32 + 32 * depth as i32).min(1200) as i16;
