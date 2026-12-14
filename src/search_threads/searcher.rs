@@ -755,8 +755,9 @@ impl Search {
         let prob_cut_beta = beta.saturating_add(194);
         if !in_check
             && !pv_node
-            && excluded_move.is_some()
+            && excluded_move.is_none()
             && !mate_finding
+            && !is_decisive(beta)
             && depth >= 5
             && !(tt_result.is_some() && tt_result.unwrap().search_score < prob_cut_beta)
         {
@@ -810,7 +811,7 @@ impl Search {
                         -prob_cut_beta,
                         -prob_cut_beta + 1,
                         -color,
-                        false,
+                        !cut_node,
                         mate_finding,
                     );
                     if search.is_none() {
