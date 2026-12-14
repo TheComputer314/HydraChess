@@ -768,97 +768,97 @@ impl Search {
             }
         }
 
-        // ProbCut
-        // If a winning capture exists and a reduced search shows that the capture is very good,
-        // then this line is probably too good to be true
-        let prob_cut_beta = beta.saturating_add(194);
-        if !in_check
-            && !pv_node
-            && excluded_move.is_none()
-            && !mate_finding
-            && !is_decisive(beta)
-            && depth >= 5
-            && !(tt_result.is_some() && tt_result.unwrap().search_score < prob_cut_beta)
-        {
-            // Only look at tactical moves
-            let sorted_moves = self.sort_moves(
-                board,
-                &moves.filter_tactical_moves(),
-                tt_move,
-                [None; 2],
-                None,
-                search_ply,
-            );
-
-            for mov in sorted_moves.as_slice().iter() {
-                if excluded_move.is_some_and(|excluded_move| *mov == excluded_move) {
-                    continue;
-                }
-                if evaluation::static_exchange_evaluation(board, mov) < prob_cut_beta - static_eval
-                {
-                    continue;
-                }
-
-                self.move_stack[search_ply as usize + 1].set_leading_move(mov, board);
-                let metadata = board.make_move(mov);
-                let search = self.quiescence(
-                    board,
-                    search_state
-                        .transposition_table
-                        .get(board.zobrist_hash, search_ply + 1)
-                        .map_or_else(|| nnue::evaluate(board), |tt_result| tt_result.static_score),
-                    search_state,
-                    move_generation::legal_tactical_moves(board),
-                    -prob_cut_beta,
-                    -prob_cut_beta + 1,
-                    search_ply + 1,
-                );
-                if search.is_none() {
-                    board.unmake_move(mov, metadata);
-                    return None;
-                }
-                let (mut eval, mut search_plies) = search.unwrap();
-                eval *= -1;
-
-                const PROB_CUT_DELTA_DEPTH: u8 = 4;
-                if eval >= prob_cut_beta && depth > PROB_CUT_DELTA_DEPTH {
-                    let search = self.negamax(
-                        board,
-                        search_state,
-                        depth - PROB_CUT_DELTA_DEPTH,
-                        search_ply + 1,
-                        -prob_cut_beta,
-                        -prob_cut_beta + 1,
-                        -color,
-                        !cut_node,
-                        mate_finding,
-                    );
-                    if search.is_none() {
-                        board.unmake_move(mov, metadata);
-                        return None;
-                    }
-                    (eval, search_plies) = search.unwrap();
-                    eval *= -1;
-                }
-
-                board.unmake_move(mov, metadata);
-
-                if eval > prob_cut_beta {
-                    search_state.transposition_table.insert(
-                        board.zobrist_hash,
-                        EntryResult {
-                            search_score: eval,
-                            static_score: raw_static_eval,
-                            depth: depth - (PROB_CUT_DELTA_DEPTH - 1),
-                            node_type: -1,
-                            best_move: *mov,
-                        },
-                        search_ply,
-                    );
-                    return Some((eval, search_plies));
-                }
-            }
-        }
+        // // ProbCut
+        // // If a winning capture exists and a reduced search shows that the capture is very good,
+        // // then this line is probably too good to be true
+        // let prob_cut_beta = beta.saturating_add(194);
+        // if !in_check
+        //     && !pv_node
+        //     && excluded_move.is_none()
+        //     && !mate_finding
+        //     && !is_decisive(beta)
+        //     && depth >= 5
+        //     && !(tt_result.is_some() && tt_result.unwrap().search_score < prob_cut_beta)
+        // {
+        //     // Only look at tactical moves
+        //     let sorted_moves = self.sort_moves(
+        //         board,
+        //         &moves.filter_tactical_moves(),
+        //         tt_move,
+        //         [None; 2],
+        //         None,
+        //         search_ply,
+        //     );
+        //
+        //     for mov in sorted_moves.as_slice().iter() {
+        //         if excluded_move.is_some_and(|excluded_move| *mov == excluded_move) {
+        //             continue;
+        //         }
+        //         if evaluation::static_exchange_evaluation(board, mov) < prob_cut_beta - static_eval
+        //         {
+        //             continue;
+        //         }
+        //
+        //         self.move_stack[search_ply as usize + 1].set_leading_move(mov, board);
+        //         let metadata = board.make_move(mov);
+        //         let search = self.quiescence(
+        //             board,
+        //             search_state
+        //                 .transposition_table
+        //                 .get(board.zobrist_hash, search_ply + 1)
+        //                 .map_or_else(|| nnue::evaluate(board), |tt_result| tt_result.static_score),
+        //             search_state,
+        //             move_generation::legal_tactical_moves(board),
+        //             -prob_cut_beta,
+        //             -prob_cut_beta + 1,
+        //             search_ply + 1,
+        //         );
+        //         if search.is_none() {
+        //             board.unmake_move(mov, metadata);
+        //             return None;
+        //         }
+        //         let (mut eval, mut search_plies) = search.unwrap();
+        //         eval *= -1;
+        //
+        //         const PROB_CUT_DELTA_DEPTH: u8 = 4;
+        //         if eval >= prob_cut_beta && depth > PROB_CUT_DELTA_DEPTH {
+        //             let search = self.negamax(
+        //                 board,
+        //                 search_state,
+        //                 depth - PROB_CUT_DELTA_DEPTH,
+        //                 search_ply + 1,
+        //                 -prob_cut_beta,
+        //                 -prob_cut_beta + 1,
+        //                 -color,
+        //                 !cut_node,
+        //                 mate_finding,
+        //             );
+        //             if search.is_none() {
+        //                 board.unmake_move(mov, metadata);
+        //                 return None;
+        //             }
+        //             (eval, search_plies) = search.unwrap();
+        //             eval *= -1;
+        //         }
+        //
+        //         board.unmake_move(mov, metadata);
+        //
+        //         if eval > prob_cut_beta {
+        //             search_state.transposition_table.insert(
+        //                 board.zobrist_hash,
+        //                 EntryResult {
+        //                     search_score: eval,
+        //                     static_score: raw_static_eval,
+        //                     depth: depth - (PROB_CUT_DELTA_DEPTH - 1),
+        //                     node_type: -1,
+        //                     best_move: *mov,
+        //                 },
+        //                 search_ply,
+        //             );
+        //             return Some((eval, search_plies));
+        //         }
+        //     }
+        // }
 
         let mut extensions = -1;
         // Single reply extension
