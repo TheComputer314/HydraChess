@@ -524,7 +524,7 @@ impl Search {
         // self.count_nodes only adds to the global total mod 2047, so the remainder is added after the search
         search_state
             .nodes_searched
-            .fetch_add(self.nodes_searched % 2047, Ordering::Relaxed);
+            .fetch_add(self.nodes_searched & 2047, Ordering::Relaxed);
         SearchResult {
             depth: best_depth,
             best_ply,
@@ -674,7 +674,7 @@ impl Search {
                 },
                 alpha,
                 beta,
-                search_ply + 1,
+                search_ply,
             );
         }
 
@@ -1172,8 +1172,6 @@ impl Search {
             return Some((0, search_ply));
         }
 
-        self.count_nodes(search_state.nodes_searched);
-
         let tt_result = search_state
             .transposition_table
             .get(board.zobrist_hash, search_ply);
@@ -1242,6 +1240,8 @@ impl Search {
                     continue;
                 }
             }
+
+            self.count_nodes(search_state.nodes_searched);
 
             let metadata = board.make_move(&mov);
             let result = self.quiescence(
@@ -1513,7 +1513,7 @@ impl Search {
     fn count_nodes(&mut self, nodes_searched: &AtomicU64) {
         self.nodes_searched += 1;
         // Only add to global counter every 2048 nodes to reduce contention
-        if self.nodes_searched % 2047 == 0 {
+        if self.nodes_searched & 2047 == 0 {
             nodes_searched.fetch_add(2048, Ordering::Relaxed);
         }
     }
