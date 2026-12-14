@@ -1695,7 +1695,7 @@ mod tests {
     #[test]
     fn test_load_kiwipete() {
         let board =
-            Board::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0");
+            Board::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
         test_bitboard(
             0x000000081000E700,
             board.get_bitboard(true, PAWN),
