@@ -303,9 +303,9 @@ impl SearchThreads {
             && let DtzResult(probe_result) = tb_result.root
         {
             let score = match probe_result.wdl {
-                Win | CursedWin => Search::IMMEDIATE_EGTB_SCORE,
-                Loss | BlessedLoss => -Search::IMMEDIATE_EGTB_SCORE,
-                Draw => 0,
+                Win => Search::IMMEDIATE_EGTB_SCORE,
+                Loss => -Search::IMMEDIATE_EGTB_SCORE,
+                _ => 0,
             };
             best_move = if probe_result.ep {
                 let start_square = probe_result.from_square;
