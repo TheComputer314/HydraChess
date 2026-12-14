@@ -1136,13 +1136,13 @@ impl Search {
             if !in_check
                 && best_is_quiet
                 && !is_decisive(best_value)
-                && !(evaluation_type == -1 && best_value <= static_eval)
-                && !(evaluation_type == 1 && best_value >= static_eval)
+                && !(evaluation_type == -1 && best_value <= corrected_static_eval)
+                && !(evaluation_type == 1 && best_value >= corrected_static_eval)
             {
                 self.update_correction(
                     board,
                     depth,
-                    i32::from(best_value) - i32::from(static_eval),
+                    i32::from(best_value) - i32::from(corrected_static_eval),
                 );
             }
         }
