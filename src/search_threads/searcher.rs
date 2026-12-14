@@ -993,7 +993,7 @@ impl Search {
                         - late_but_likely as i8
                         - (quiet_history / 16_384) as i8)
                         .max(0);
-                    max(0, depth as i8 + extensions - reduction) as u8
+                    max(1, depth as i8 + extensions - reduction) as u8
                 } else {
                     full_depth
                 };
