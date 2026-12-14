@@ -1315,12 +1315,12 @@ impl Search {
             if let Some(killer_index) = killer_moves.iter().position(|k| *k == Some(*mov)) {
                 // Order above normal quiets but below captures. The base must stay above the
                 // largest scaled quiet score (~8192) and below the cheapest capture (~10976).
-                packed_moves[i] = pack(10_000 - killer_index as i16, mov);
+                packed_moves[i] = pack(8_000 - killer_index as i16, mov);
                 continue;
             }
             if counter_move == Some(*mov) {
                 // The quiet move that refuted the opponent's previous move, just below killers
-                packed_moves[i] = pack(9_998, mov);
+                packed_moves[i] = pack(7_998, mov);
                 continue;
             }
             let value = if mov.is_capture() {
@@ -1339,7 +1339,7 @@ impl Search {
                 if eval != 0 {
                     eval + (15_000 * eval.signum()) + history // Bad captures are scored below quiet moves
                 } else {
-                    12_000
+                    10_000
                         + evaluation::mvv_lva(
                             board.get_piece_at_square(mov.starting_index()).unwrap() as usize,
                             capture_type as usize,
