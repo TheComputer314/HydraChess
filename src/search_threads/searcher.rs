@@ -964,7 +964,7 @@ impl Search {
             }
 
             self.move_stack[search_ply as usize + 1].set_leading_move(&mov, board);
-            let reduced = depth > 2 && sorted_moves.len() > 3 && i > 1 && !mov.is_capture();
+            let reduced = depth > 2 && sorted_moves.len() > 3 && i > 1 && quiet;
             let quiet_history = if quiet && reduced {
                 self.quiet_history(board, &mov, search_ply)
             } else {
