@@ -877,7 +877,11 @@ impl Search {
 
             let quiet = !mov.is_capture() && !mov.is_promotion();
 
-            if !mate_finding && !in_check && quiet {
+            if !mate_finding
+                && !in_check
+                && quiet
+                && !move_generation::move_puts_king_in_check(board, &mov)
+            {
                 // Late move pruning
                 if !pv_node && depth <= 8 && quiets_tried >= late_move_limit {
                     continue;
@@ -885,7 +889,6 @@ impl Search {
                 // Futility pruning: If the static eval is *really* bad, then skip this move
                 if excluded_move.is_none()
                     && !pv_node
-                    && !move_generation::move_puts_king_in_check(board, &mov)
                     && depth <= 10
                     && i > 0
                     && i32::from(static_eval) + 81 * i32::from(depth) <= i32::from(alpha)
