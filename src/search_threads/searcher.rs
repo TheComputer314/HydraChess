@@ -11,6 +11,7 @@ use rand::seq::SliceRandom;
 use std::cell::Cell;
 use std::cmp::{Reverse, max};
 use std::io::{Write, stdout};
+use std::mem::MaybeUninit;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -863,7 +864,11 @@ impl Search {
         let mut best_value = -i16::MAX;
         let mut best_searched_ply = search_ply;
 
-        let mut quiets_tried = 0;
+        let mut quiets_tried = [MaybeUninit::<Move>::uninit(); 218];
+        let mut quiets_tried_count = 0;
+        let mut captures_tried = [MaybeUninit::<Move>::uninit(); 218];
+        let mut captures_tried_count = 0;
+
         let late_move_limit = (3 + (depth as i32) * (depth as i32)) / (2 - improving as i32);
         for i in 0..sorted_moves.len() {
             if !Self::time_ok_hard(search_state) {
@@ -883,7 +888,7 @@ impl Search {
                 && !move_generation::move_puts_king_in_check(board, &mov)
             {
                 // Late move pruning
-                if !pv_node && depth <= 8 && quiets_tried >= late_move_limit {
+                if !pv_node && depth <= 8 && quiets_tried_count as i32 >= late_move_limit {
                     continue;
                 }
                 // Futility pruning: If the static eval is *really* bad, then skip this move
@@ -1047,10 +1052,6 @@ impl Search {
                 return None;
             }
 
-            if quiet {
-                quiets_tried += 1;
-            }
-
             let (value, searched_ply) = search.unwrap();
 
             let value = -value;
@@ -1078,23 +1079,33 @@ impl Search {
                         }
                         self.update_history(board, &mov, search_ply, bonus);
                         // Punish quiet moves that were searched before this new best move
-                        for mov in &sorted_moves[0..i] {
-                            if !mov.is_capture() && !mov.is_promotion() {
-                                self.update_history(board, mov, search_ply, -bonus);
-                            }
+                        for earlier in &quiets_tried[0..quiets_tried_count] {
+                            // Safety: quiets_tried_count is incremented every time a capture is tried,
+                            // so no earlier move can be uninitialized
+                            let earlier = unsafe { earlier.assume_init() };
+                            self.update_history(board, &earlier, search_ply, -bonus);
                         }
                     } else if mov.is_capture() {
                         // Likewise, captures that are so good it causes a beta cutoff should be given priority
                         self.update_capture_history(board, &mov, bonus);
                     }
                     // A cutoff by any move means captures tried before it were worse
-                    for earlier in &sorted_moves[0..i] {
-                        if earlier.is_capture() {
-                            self.update_capture_history(board, earlier, -bonus);
-                        }
+                    for earlier in &captures_tried[0..captures_tried_count] {
+                        // Safety: captures_tried_count is incremented every time a capture is tried,
+                        // so no earlier move can be uninitialized
+                        let earlier = unsafe { earlier.assume_init() };
+                        self.update_capture_history(board, &earlier, -bonus);
                     }
                     break;
                 }
+            }
+
+            if quiet {
+                quiets_tried[quiets_tried_count] = MaybeUninit::new(mov);
+                quiets_tried_count += 1;
+            } else if mov.is_capture() {
+                captures_tried[captures_tried_count] = MaybeUninit::new(mov);
+                captures_tried_count += 1;
             }
         }
 
