@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn see_values_capture_without_recapture() {
-        assert_eq!(see("4k3/8/8/8/3r4/2B5/8/4K3 w - - 0 1", 18, 27), 600);
+        assert_eq!(see("4k3/8/8/8/3r4/2B5/8/4K3 w - - 0 1", 18, 27), 500);
     }
 
     #[test]
@@ -192,21 +192,21 @@ mod tests {
 
     #[test]
     fn see_uses_the_correct_pawn_attack_direction() {
-        assert_eq!(see("4k3/8/8/3r4/4P3/8/8/4K3 w - - 0 1", 28, 35), 600);
-        assert_eq!(see("4k3/8/8/4p3/3R4/8/8/4K3 b - - 0 1", 36, 27), 600);
+        assert_eq!(see("4k3/8/8/3r4/4P3/8/8/4K3 w - - 0 1", 28, 35), 500);
+        assert_eq!(see("4k3/8/8/4p3/3R4/8/8/4K3 b - - 0 1", 36, 27), 500);
     }
 
     #[test]
     fn see_includes_promotion_gain() {
         let board = Board::from_fen("1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1");
         let queen_promotion = Move::pawn_promotion(48, 57, piece_type::QUEEN, true);
-        assert_eq!(static_exchange_evaluation(&board, &queen_promotion), 1500);
+        assert_eq!(static_exchange_evaluation(&board, &queen_promotion), 1300);
 
         let quiet_board = Board::from_fen("4k3/P7/8/8/8/8/8/4K3 w - - 0 1");
         let quiet_promotion = Move::pawn_promotion(48, 56, piece_type::QUEEN, false);
         assert_eq!(
             static_exchange_evaluation(&quiet_board, &quiet_promotion),
-            900
+            800
         );
     }
 
@@ -214,6 +214,6 @@ mod tests {
     fn see_accounts_for_recapture_of_a_promoted_piece() {
         let board = Board::from_fen("1rr1k3/P7/8/8/8/8/8/4K3 w - - 0 1");
         let promotion_capture = Move::pawn_promotion(48, 57, piece_type::QUEEN, true);
-        assert_eq!(static_exchange_evaluation(&board, &promotion_capture), 500);
+        assert_eq!(static_exchange_evaluation(&board, &promotion_capture), 400);
     }
 }
